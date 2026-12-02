@@ -1,18 +1,31 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, type ComponentPropsWithoutRef } from 'react';
 import { format } from 'date-fns';
-import { Download, Database, FileSpreadsheet, Upload, Loader2, AlertTriangle, ShieldCheck, HardDrive, FileArchive, Server } from 'lucide-react';
+import { Download, Database, FileSpreadsheet, Upload, Loader2, AlertTriangle, ShieldCheck, HardDrive, FileArchive, Server, ChevronDown } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { InlineStatus } from '@/components/InlineStatus';
 import { ConfirmPanel } from '@/components/ConfirmPanel';
 import { getEmployeeDisplayName, isEmployeeDismissed } from '@/lib/employee-status';
+import styles from './export-select.module.css';
 
 type CurrentUser = {
     id: string;
     name: string;
     role: string;
 };
+
+function ExportSelect(props: ComponentPropsWithoutRef<'select'>) {
+    return (
+        <div className="relative">
+            <select
+                {...props}
+                className={`${styles.select} w-full min-w-0 rounded-xl border-2 border-zinc-100 bg-white py-3 pr-11 pl-4 font-bold outline-none focus:border-blue-500`}
+            />
+            <ChevronDown aria-hidden="true" className="pointer-events-none absolute top-1/2 right-4 h-4 w-4 -translate-y-1/2 text-zinc-500" />
+        </div>
+    );
+}
 
 export default function DataPage() {
     const [user, setUser] = useState<CurrentUser | null>(null);
@@ -82,7 +95,6 @@ export default function DataPage() {
     if (!user) return null;
 
     const isPersonalReport = reportType === 'SALARY_SLIP' || reportType === 'DETAILIZATION';
-    const personalReportTitle = reportType === 'DETAILIZATION' ? 'Детализация' : 'Расчетный лист';
     const personalReportFilePrefix = reportType === 'DETAILIZATION' ? 'Детализация' : 'Расчетный_лист';
     const exportEmployees = employees.filter(employee =>
         employee.role !== 'MANAGER' && (showDismissedEmployees || !isEmployeeDismissed(employee))
@@ -146,6 +158,38 @@ export default function DataPage() {
         }
     };
 
+    const handlePersonalExport = async () => {
+        setOperationStatus(null);
+        if (!selectedEmployee) {
+            setOperationStatus({ type: 'error', message: 'Выберите сотрудника для индивидуального отчета.' });
+            return;
+        }
+
+        setIsExportingGeneral(true);
+        try {
+            const date = exportDate + '-01';
+            const res = await fetch('/api/reports/excel', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ date, type: reportType, employeeId: selectedEmployee.id })
+            });
+            if (!res.ok) throw new Error();
+            const blob = await res.blob();
+            const url = window.URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            const empName = selectedEmployee.name;
+            a.download = `${personalReportFilePrefix}_${empName.replace(/\\s+/g, '_')}_${exportDate}.xlsx`;
+            a.click();
+            window.URL.revokeObjectURL(url);
+            setOperationStatus({ type: 'success', message: 'Индивидуальный отчет сформирован и скачан.' });
+        } catch {
+            setOperationStatus({ type: 'error', message: 'Ошибка при загрузке индивидуального отчета.' });
+        } finally {
+            setIsExportingGeneral(false);
+        }
+    };
+
     const handleBackupDownload = async () => {
         setOperationStatus(null);
         setIsBackingUp(true);
@@ -201,11 +245,11 @@ export default function DataPage() {
 
 
     return (
-        <div className="max-w-7xl mx-auto pb-10 px-4 sm:px-0">
+        <div className="mx-auto max-w-[1200px] px-4 pb-10 sm:px-0">
             <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
                 <div>
                     <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-zinc-950">Управление данными</h1>
-                    <p className="mt-2 max-w-2xl text-sm text-zinc-500">Экспорт отчетов, резервные копии и восстановление базы разделены по сценариям, чтобы обычные операции не смешивались с опасными.</p>
+                    <p className="mt-2 max-w-2xl text-sm text-zinc-500">Экспорт отчетов, резервные копии и восстановление базы.</p>
                 </div>
                 <div className="inline-flex w-fit items-center gap-2 rounded-full border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-black uppercase tracking-wider text-amber-800">
                     <ShieldCheck className="h-4 w-4" />
@@ -217,195 +261,123 @@ export default function DataPage() {
                 <InlineStatus type={operationStatus.type} message={operationStatus.message} className="mb-5 px-4 py-3" />
             )}
 
-            <div className="grid gap-5 lg:grid-cols-[280px_1fr]">
-                <aside className="relative overflow-hidden rounded-[1.75rem] border border-zinc-200 bg-white p-2 text-zinc-900 shadow-sm lg:col-span-2">
-                    <div className="pointer-events-none absolute -right-14 -top-14 h-40 w-40 rounded-full border-[28px] border-zinc-100" />
-                    <div className="relative">
-                        <div className="hidden">
-                            <Database className="mb-4 h-8 w-8 text-blue-300" />
-                            <div className="text-xs font-black uppercase tracking-[0.18em] text-zinc-500">Разделы</div>
-                        </div>
-                        <div className="grid gap-2 sm:grid-cols-2">
-                            <button
-                                type="button"
-                                onClick={() => setActiveTab('export')}
-                                className={`flex items-center gap-3 rounded-2xl px-4 py-3 text-left text-sm font-semibold transition-colors ${activeTab === 'export' ? 'bg-zinc-950 text-white shadow-lg shadow-zinc-950/10' : 'text-zinc-500 hover:bg-zinc-100 hover:text-zinc-950'}`}
-                            >
-                                <FileSpreadsheet className="h-5 w-5" />
-                                Экспорт отчетов
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => setActiveTab('backup')}
-                                className={`flex items-center gap-3 rounded-2xl px-4 py-3 text-left text-sm font-semibold transition-colors ${activeTab === 'backup' ? 'bg-red-50 text-red-900 ring-1 ring-red-100' : 'text-zinc-500 hover:bg-red-50 hover:text-red-800'}`}
-                            >
-                                <HardDrive className="h-5 w-5" />
-                                Архив и восстановление
-                            </button>
-                        </div>
-                        <div className="hidden">
-                            Экспорт можно запускать спокойно. Восстановление базы отделено визуально и требует отдельного подтверждения.
-                        </div>
-                    </div>
-                </aside>
+            <div className="space-y-5">
+                <div className="flex flex-wrap gap-2 rounded-[1.75rem] border border-zinc-200 bg-white p-2 text-zinc-900 shadow-sm">
+                    <button
+                        type="button"
+                        aria-pressed={activeTab === 'export'}
+                        onClick={() => setActiveTab('export')}
+                        className={'flex items-center gap-3 rounded-2xl px-4 py-3 text-left text-sm font-semibold transition-colors ' + (activeTab === 'export' ? 'bg-zinc-950 text-white shadow-lg shadow-zinc-950/10' : 'text-zinc-500 hover:bg-zinc-100 hover:text-zinc-950')}
+                    >
+                        <FileSpreadsheet className="h-5 w-5 shrink-0" />
+                        Экспорт отчетов
+                    </button>
+                    <button
+                        type="button"
+                        aria-pressed={activeTab === 'backup'}
+                        onClick={() => setActiveTab('backup')}
+                        className={'flex items-center gap-3 rounded-2xl px-4 py-3 text-left text-sm font-semibold transition-colors ' + (activeTab === 'backup' ? 'bg-red-50 text-red-900 ring-1 ring-red-100' : 'text-zinc-500 hover:bg-red-50 hover:text-red-800')}
+                    >
+                        <HardDrive className="h-5 w-5 shrink-0" />
+                        Архив и восстановление
+                    </button>
+                </div>
 
-                <section className="min-h-[520px] rounded-[1.75rem] border border-zinc-200/80 bg-white/95 p-5 shadow-[0_24px_70px_-45px_rgba(15,23,42,0.55)] sm:p-7 lg:col-span-2">
+                <section className="rounded-[1.75rem] border border-zinc-200/80 bg-white/95 p-5 shadow-[0_24px_70px_-45px_rgba(15,23,42,0.55)] sm:p-7">
                 {activeTab === 'export' ? (
-                    <div className="space-y-6 sm:space-y-8">
-                        <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
-                            <div>
-                                <h2 className="text-2xl font-black text-zinc-950">Сформировать отчет</h2>
-                                <p className="mt-2 max-w-xl text-sm text-zinc-500">Выберите месяц, тип отчета и формат выгрузки. Для расчетных листов доступна индивидуальная выгрузка.</p>
-                            </div>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-6">
-                                <div>
-                                    <label className="block text-xs font-black uppercase tracking-wider text-zinc-500 mb-2">Отчетный месяц</label>
-                                    <input
-                                        type="month"
-                                        value={exportDate}
-                                        onChange={(e) => setExportDate(e.target.value)}
-                                        className="w-full px-4 py-3 border-2 border-zinc-100 rounded-xl focus:border-blue-500 outline-none font-bold bg-zinc-50/60"
-                                    />
-                                </div>
-                                <div>
-                                    <label className="block text-xs font-black uppercase tracking-wider text-zinc-500 mb-2">Тип отчета</label>
-                                    <select
-                                        value={reportType}
-                                        onChange={(e) => setReportType(e.target.value)}
-                                        className="w-full px-4 py-3 border-2 border-zinc-100 rounded-xl focus:border-blue-500 outline-none font-bold bg-white"
-                                    >
-                                        <option value="SALARY_SLIP">Расчетный лист</option>
-                                        <option value="DETAILIZATION">Детализация</option>
-                                        <option value="ACCOUNTANT">Для бухгалтера</option>
-                                        <option value="ACCOUNTANT_15">Для бухгалтера (1-15 число)</option>
-                                        <option value="FULL">Полный отчет</option>
-                                        <option value="SCHEDULE">Только График</option>
-                                        <option value="SALES">Только Продажи</option>
-                                        <option value="REGISTRATION">Только Оформления</option>
-                                        <option value="KPI">KPI и Зарплата</option>
-                                    </select>
-                                </div>
+                    <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_19.5rem] xl:gap-11">
+                        <div className="min-w-0">
+                            <h2 className="text-xl font-black text-zinc-950 sm:text-2xl">Сформировать отчет</h2>
+
+                            <div className="mt-5 grid items-center gap-x-5 gap-y-3 sm:grid-cols-[minmax(8rem,1fr)_minmax(0,2.1fr)]">
+                                <label htmlFor="report-month" className="text-sm font-bold text-zinc-600">Отчетный месяц</label>
+                                <input
+                                    id="report-month"
+                                    type="month"
+                                    value={exportDate}
+                                    onChange={(e) => setExportDate(e.target.value)}
+                                    className="w-full min-w-0 rounded-xl border-2 border-zinc-100 bg-zinc-50/60 px-4 py-3 font-bold outline-none focus:border-blue-500"
+                                />
+
+                                <label htmlFor="report-type-select" className="text-sm font-bold text-zinc-600">Тип отчета</label>
+                                <ExportSelect id="report-type-select" value={reportType} onChange={(e) => setReportType(e.target.value)}>
+                                    <option value="SALARY_SLIP">Расчетный лист</option>
+                                    <option value="DETAILIZATION">Детализация</option>
+                                    <option value="ACCOUNTANT">Для бухгалтера</option>
+                                    <option value="ACCOUNTANT_15">Для бухгалтера (1-15 число)</option>
+                                    <option value="FULL">Полный отчет</option>
+                                    <option value="SCHEDULE">Только График</option>
+                                    <option value="SALES">Только Продажи</option>
+                                    <option value="REGISTRATION">Только Оформления</option>
+                                    <option value="KPI">KPI и Зарплата</option>
+                                </ExportSelect>
+
+                                {isPersonalReport && (
+                                    <>
+                                        <label htmlFor="employee-select" className="text-sm font-bold text-zinc-600">Сотрудник</label>
+                                        <ExportSelect
+                                            id="employee-select"
+                                            value={selectedEmployee?.id || ''}
+                                            onChange={(e) => {
+                                                setSelectedEmployeeId(e.target.value);
+                                                setOperationStatus(null);
+                                            }}
+                                        >
+                                            <option value="">-- Выбрать --</option>
+                                            {exportEmployees.map(employee => (
+                                                <option key={employee.id} value={employee.id} className={isEmployeeDismissed(employee) ? 'text-zinc-500' : undefined}>
+                                                    {getEmployeeDisplayName(employee)}
+                                                </option>
+                                            ))}
+                                        </ExportSelect>
+                                        <label className="flex w-fit cursor-pointer items-center gap-2 text-sm text-zinc-600 sm:col-start-2">
+                                            <input
+                                                type="checkbox"
+                                                checked={showDismissedEmployees}
+                                                onChange={event => {
+                                                    const show = event.target.checked;
+                                                    setShowDismissedEmployees(show);
+                                                    if (!show && selectedEmployee && isEmployeeDismissed(selectedEmployee)) {
+                                                        setSelectedEmployeeId('');
+                                                    }
+                                                    setOperationStatus(null);
+                                                }}
+                                                className="h-4 w-4 accent-blue-600"
+                                            />
+                                            Показывать уволенных
+                                        </label>
+                                    </>
+                                )}
                             </div>
                         </div>
 
-                        <div className="space-y-4 pt-5 border-t border-zinc-100">
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                {isPersonalReport ? (
-                                    <div className="p-5 sm:p-6 border border-blue-100 bg-gradient-to-br from-blue-50 to-white rounded-3xl flex flex-col justify-between">
-                                        <div className="flex items-start gap-4 mb-4 text-blue-600">
-                                            <div className="w-10 h-10 sm:w-12 sm:h-12 bg-blue-600 text-white rounded-2xl flex items-center justify-center shrink-0">
-                                                <Download className="w-6 h-6" />
-                                            </div>
-                                            <div>
-                                                <div className="font-bold text-lg text-zinc-900">Индивидуально</div>
-                                                <div className="text-sm text-zinc-500 mt-1">Один файл «{personalReportTitle}» для выбранного сотрудника</div>
-                                            </div>
-                                        </div>
-                                        
-                                        <div className="mt-auto flex flex-col gap-3">
-                                            <label htmlFor="employee-select" className="sr-only">Сотрудник для индивидуального отчета</label>
-                                            <select 
-                                                id="employee-select"
-                                                value={selectedEmployee?.id || ''}
-                                                onChange={(e) => {
-                                                    setSelectedEmployeeId(e.target.value);
-                                                    setOperationStatus(null);
-                                                }}
-                                                className="w-full px-4 py-3 border-2 border-zinc-100 rounded-xl focus:border-blue-500 outline-none font-bold bg-white"
-                                            >
-                                                <option value="">-- Выбрать --</option>
-                                                {exportEmployees.map(employee => (
-                                                    <option key={employee.id} value={employee.id} className={isEmployeeDismissed(employee) ? 'text-zinc-500' : undefined}>
-                                                        {getEmployeeDisplayName(employee)}
-                                                    </option>
-                                                ))}
-                                            </select>
-                                            <label className="flex w-fit cursor-pointer items-center gap-2 text-sm text-zinc-600">
-                                                <input
-                                                    type="checkbox"
-                                                    checked={showDismissedEmployees}
-                                                    onChange={event => {
-                                                        const show = event.target.checked;
-                                                        setShowDismissedEmployees(show);
-                                                        if (!show && selectedEmployee && isEmployeeDismissed(selectedEmployee)) {
-                                                            setSelectedEmployeeId('');
-                                                        }
-                                                        setOperationStatus(null);
-                                                    }}
-                                                    className="h-4 w-4 accent-blue-600"
-                                                />
-                                                Показывать уволенных
-                                            </label>
-                                            
-                                            <button
-                                                onClick={async () => {
-                                                    setOperationStatus(null);
-                                                    if (!selectedEmployee) {
-                                                        setOperationStatus({ type: 'error', message: 'Выберите сотрудника для индивидуального отчета.' });
-                                                        return;
-                                                    }
-                                                    
-                                                    setIsExportingGeneral(true);
-                                                    try {
-                                                        const date = exportDate + '-01';
-                                                        const res = await fetch('/api/reports/excel', {
-                                                            method: 'POST',
-                                                            headers: { 'Content-Type': 'application/json' },
-                                                            body: JSON.stringify({ date, type: reportType, employeeId: selectedEmployee.id })
-                                                        });
-                                                        if (!res.ok) throw new Error();
-                                                        const blob = await res.blob();
-                                                        const url = window.URL.createObjectURL(blob);
-                                                        const a = document.createElement('a');
-                                                        a.href = url;
-                                                        const empName = selectedEmployee.name;
-                                                        a.download = `${personalReportFilePrefix}_${empName.replace(/\\s+/g, '_')}_${exportDate}.xlsx`;
-                                                        a.click();
-                                                        window.URL.revokeObjectURL(url);
-                                                        setOperationStatus({ type: 'success', message: 'Индивидуальный отчет сформирован и скачан.' });
-                                                    } catch {
-                                                        setOperationStatus({ type: 'error', message: 'Ошибка при загрузке индивидуального отчета.' });
-                                                    } finally {
-                                                        setIsExportingGeneral(false);
-                                                    }
-                                                }}
-                                                disabled={isExportingGeneral || isExportingBatch}
-                                                className="w-full h-[52px] bg-blue-600 text-white rounded-xl font-bold hover:bg-blue-700 transition-colors flex items-center justify-center gap-2"
-                                            >
-                                                {isExportingGeneral ? <Loader2 className="w-5 h-5 animate-spin" /> : null}
-                                                Скачать
-                                            </button>
-                                        </div>
-                                    </div>
-                                ) : (
-                                    <button
-                                        onClick={() => handleExport('GENERAL')}
-                                        disabled={isExportingGeneral || isExportingBatch}
-                                        className="p-5 sm:p-6 border border-emerald-100 bg-gradient-to-br from-emerald-50 to-white rounded-3xl hover:border-emerald-200 transition-colors text-left flex flex-col justify-between group"
-                                    >
-                                        <div>
-                                            <div className="w-10 h-10 sm:w-12 sm:h-12 bg-emerald-600 rounded-2xl flex items-center justify-center mb-4 text-white group-hover:scale-105 transition-transform">
-                                                {isExportingGeneral ? <Loader2 className="w-6 h-6 animate-spin" /> : <FileSpreadsheet className="w-6 h-6" />}
-                                            </div>
-                                            <div className="font-bold text-base sm:text-lg text-zinc-900">Общая таблица</div>
-                                            <div className="text-sm text-zinc-500 mt-1">Единый файл со всеми выбранными данными на разных листах</div>
-                                        </div>
-                                    </button>
-                                )}
-
+                        <div className="rounded-3xl border border-blue-100 bg-gradient-to-br from-blue-50 to-white p-5">
+                            <div className="mb-4 flex items-center gap-3">
+                                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-blue-600 text-white">
+                                    <Download className="h-5 w-5" />
+                                </div>
+                                <h3 className="text-lg font-bold text-zinc-900">Выгрузка</h3>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={isPersonalReport ? handlePersonalExport : () => handleExport('GENERAL')}
+                                disabled={isExportingGeneral || isExportingBatch}
+                                className="flex h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-blue-600 font-bold text-white transition-colors hover:bg-blue-700 disabled:opacity-60"
+                            >
+                                {isExportingGeneral ? <Loader2 className="h-5 w-5 animate-spin" /> : <FileSpreadsheet className="h-5 w-5" />}
+                                Скачать Excel
+                            </button>
+                            <div className="mt-3.5 border-t border-blue-100 pt-3.5">
                                 <button
+                                    type="button"
                                     onClick={() => handleExport('INDIVIDUAL')}
                                     disabled={isExportingGeneral || isExportingBatch}
-                                    className="p-5 sm:p-6 border border-zinc-200 bg-gradient-to-br from-zinc-50 to-white rounded-3xl hover:border-blue-200 transition-colors text-left flex flex-col justify-between group"
+                                    className="flex h-12 w-full items-center justify-center gap-2 rounded-xl border border-zinc-200 bg-white font-bold text-zinc-900 transition-colors hover:border-blue-200 hover:bg-blue-50 disabled:opacity-60"
                                 >
-                                    <div>
-                                        <div className="w-10 h-10 sm:w-12 sm:h-12 bg-zinc-900 rounded-2xl flex items-center justify-center mb-4 text-white group-hover:scale-105 transition-transform">
-                                            {isExportingBatch ? <Loader2 className="w-6 h-6 animate-spin" /> : <FileArchive className="w-6 h-6" />}
-                                        </div>
-                                        <div className="font-bold text-base sm:text-lg text-zinc-900">По всем сотрудникам (ZIP)</div>
-                                        <div className="text-sm text-zinc-500 mt-1">Отдельные файлы индивидуально для каждого сотрудника, упакованные в архив</div>
-                                    </div>
+                                    {isExportingBatch ? <Loader2 className="h-5 w-5 animate-spin" /> : <FileArchive className="h-5 w-5" />}
+                                    Скачать ZIP
                                 </button>
+                                <p className="mt-2 text-center text-xs text-zinc-500">По всем сотрудникам</p>
                             </div>
                         </div>
                     </div>
