@@ -1,0 +1,16 @@
+.calendar {
+    width: min(19rem, calc(100vw - 2rem));
+    max-height: calc(100dvh - 2rem);
+    overflow-y: auto;
+}
+
+@supports (position-area: block-end) {
+    .calendar {
+        position-area: block-end span-inline-end;
+        position-try-fallbacks: flip-block;
+        justify-self: start;
+        width: min(19rem, anchor-size(width));
+        margin: 0.375rem 0;
+        inset: auto;
+    }
+}

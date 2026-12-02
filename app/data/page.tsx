@@ -7,6 +7,7 @@ import { useRouter } from 'next/navigation';
 import { InlineStatus } from '@/components/InlineStatus';
 import { ConfirmPanel } from '@/components/ConfirmPanel';
 import { getEmployeeDisplayName, isEmployeeDismissed } from '@/lib/employee-status';
+import { ReportMonthPicker } from './ReportMonthPicker';
 import styles from './export-select.module.css';
 
 type CurrentUser = {
@@ -291,13 +292,7 @@ export default function DataPage() {
 
                             <div className="mt-5 grid items-center gap-x-5 gap-y-3 sm:grid-cols-[minmax(8rem,1fr)_minmax(0,2.1fr)]">
                                 <label htmlFor="report-month" className="text-sm font-bold text-zinc-600">Отчетный месяц</label>
-                                <input
-                                    id="report-month"
-                                    type="month"
-                                    value={exportDate}
-                                    onChange={(e) => setExportDate(e.target.value)}
-                                    className="w-full min-w-0 rounded-xl border-2 border-zinc-100 bg-zinc-50/60 px-4 py-3 font-bold outline-none focus:border-blue-500"
-                                />
+                                <ReportMonthPicker id="report-month" value={exportDate} onChange={setExportDate} />
 
                                 <label htmlFor="report-type-select" className="text-sm font-bold text-zinc-600">Тип отчета</label>
                                 <ExportSelect id="report-type-select" value={reportType} onChange={(e) => setReportType(e.target.value)}>
