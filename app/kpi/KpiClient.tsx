@@ -91,10 +91,9 @@ type KpiClientProps = {
     initialData?: KpiOverview | null;
 };
 
-function formatSeniority(years: number): string {
-    if (years <= 0) return '';
+function formatSeniority(totalMonths: number): string {
+    if (totalMonths <= 0) return '';
 
-    const totalMonths = Math.floor(years * 12);
     const fullYears = Math.floor(totalMonths / 12);
     const months = totalMonths % 12;
 
@@ -259,6 +258,8 @@ export default function KpiPage({ initialMonth, initialData }: KpiClientProps) {
     const payrollData = useMemo(() => {
         if (isUserLoading) return [];
 
+        const periodEnd = endOfMonth(currentMonth);
+
         let list = employees.filter(e => e.role !== 'MANAGER');
         // Filter by current user if not manager
         if (currentUser && currentUser.role !== 'MANAGER') {
@@ -313,8 +314,8 @@ export default function KpiPage({ initialMonth, initialData }: KpiClientProps) {
                 empSales.reduce((sum, s) => sum + s.bonus, 0));
 
             const baseSalary = enrichedEmp.baseSalary || 0;
-            const seniority = calculateSeniorityBonus(enrichedEmp, baseSalary);
-            const seniorityYears = seniority.years;
+            const seniority = calculateSeniorityBonus(enrichedEmp, baseSalary, periodEnd);
+            const seniorityMonths = seniority.months;
             const seniorityBonus = seniority.bonus;
 
             // Get checklist from daily audits
@@ -418,7 +419,7 @@ export default function KpiPage({ initialMonth, initialData }: KpiClientProps) {
                 avgQuality: finalQuality,
                 qualityBreakdown,
                 qualityBonus,
-                seniorityYears,
+                seniorityMonths,
                 seniorityBonus,
                 totalPay,
                 auditLogs: uniqueLogs
@@ -728,7 +729,7 @@ export default function KpiPage({ initialMonth, initialData }: KpiClientProps) {
                                         </td>
                                         <td className="px-4 py-3 text-right text-zinc-600">
                                             {calc.seniorityBonus > 0 && <span className="text-green-600 font-medium">+{calc.seniorityBonus}</span>}
-                                            <div className="text-[10px] text-zinc-400">{formatSeniority(calc.seniorityYears)}</div>
+                                            <div className="text-[10px] text-zinc-400">{formatSeniority(calc.seniorityMonths)}</div>
                                         </td>
                                         <td className="px-4 py-3 text-right text-zinc-600">
                                             <div className="flex flex-col items-end">

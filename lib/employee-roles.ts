@@ -1,3 +1,5 @@
+import { differenceInMonths, isValid, min, parseISO, startOfDay } from 'date-fns';
+
 export const EMPLOYEE_ROLES = {
     ADMIN: 'ADMIN',
     SENIOR: 'SENIOR',
@@ -29,7 +31,7 @@ type EmployeeSenioritySource = {
 };
 
 export type SeniorityBonusResult = {
-    years: number;
+    months: number;
     percent: number;
     bonus: number;
 };
@@ -79,31 +81,28 @@ export function clampShiftCoefficient(value: string | number | null | undefined,
 export function calculateSeniorityBonus(
     employee: EmployeeSenioritySource | null | undefined,
     baseSalary: number,
-    now = new Date(),
+    periodEnd: Date,
+    today = new Date(),
 ): SeniorityBonusResult {
-    const hireDate = employee?.hireDate ? new Date(employee.hireDate) : null;
-    const dismissalDate = employee?.dismissalDate ? new Date(employee.dismissalDate) : null;
-    const isHireDateValid = !!hireDate && !Number.isNaN(hireDate.getTime());
-
-    const calculationEndDate = dismissalDate && !Number.isNaN(dismissalDate.getTime()) && dismissalDate < now
-        ? dismissalDate.getTime()
-        : now.getTime();
-
-    const years = isHireDateValid
-        ? (calculationEndDate - hireDate.getTime()) / (365.25 * 24 * 60 * 60 * 1000)
+    const hireDate = parseISO(employee?.hireDate || '');
+    const dismissalDate = parseISO(employee?.dismissalDate || '');
+    const cutoff = min([startOfDay(periodEnd), startOfDay(today)]);
+    const calculationEndDate = dismissalDate < cutoff ? dismissalDate : cutoff;
+    const months = isValid(hireDate)
+        ? Math.max(0, differenceInMonths(calculationEndDate, hireDate))
         : 0;
 
     if (!isSeniorityBonusEligible(employee)) {
-        return { years, percent: 0, bonus: 0 };
+        return { months, percent: 0, bonus: 0 };
     }
 
     let percent = 0;
-    if (years >= 3) percent = 10;
-    else if (years >= 2) percent = 7;
-    else if (years >= 1) percent = 3;
+    if (months >= 36) percent = 10;
+    else if (months >= 24) percent = 7;
+    else if (months >= 12) percent = 3;
 
     return {
-        years,
+        months,
         percent,
         bonus: Math.round(baseSalary * percent / 100),
     };

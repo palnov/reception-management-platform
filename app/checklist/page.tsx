@@ -13,11 +13,13 @@ import { MonthClosureControls } from '@/components/MonthClosureControls';
 import { ConfirmPanel } from '@/components/ConfirmPanel';
 import { EmptyState } from '@/components/EmptyState';
 import { InlineStatus } from '@/components/InlineStatus';
+import { getEmployeeDisplayName } from '@/lib/employee-status';
 
 interface Employee {
     id: string;
     name: string;
     role: string;
+    dismissalDate?: string;
 }
 
 interface AuditLog {
@@ -286,7 +288,7 @@ export default function ChecklistPage() {
                     >
                         <option value="all">Все сотрудники</option>
                         {employees.filter(e => e.role !== 'MANAGER').map(emp => (
-                            <option key={emp.id} value={emp.id}>{emp.name}</option>
+                            <option key={emp.id} value={emp.id}>{getEmployeeDisplayName(emp)}</option>
                         ))}
                     </select>
                 </div>
@@ -311,7 +313,7 @@ export default function ChecklistPage() {
                                 : 'text-zinc-500 hover:text-indigo-700 hover:bg-indigo-50'
                                 }`}
                         >
-                            {emp.name}
+                            {getEmployeeDisplayName(emp)}
                         </button>
                     ))}
                 </div>
@@ -463,7 +465,7 @@ export default function ChecklistPage() {
                                         }}
                                         className="w-full bg-zinc-50 border-2 border-zinc-100 rounded-xl px-4 py-3 focus:border-purple-500 focus:bg-white outline-none font-bold text-sm transition-all"
                                     >
-                                        {employees.filter(e => e.role !== 'MANAGER').map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
+                                        {employees.filter(e => e.role !== 'MANAGER').map(e => <option key={e.id} value={e.id}>{getEmployeeDisplayName(e)}</option>)}
                                     </select>
                                 </div>
                             </div>

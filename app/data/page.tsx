@@ -6,6 +6,7 @@ import { Download, Database, FileSpreadsheet, Upload, Loader2, AlertTriangle, Sh
 import { useRouter } from 'next/navigation';
 import { InlineStatus } from '@/components/InlineStatus';
 import { ConfirmPanel } from '@/components/ConfirmPanel';
+import { getEmployeeDisplayName, isEmployeeDismissed } from '@/lib/employee-status';
 
 type CurrentUser = {
     id: string;
@@ -33,8 +34,9 @@ export default function DataPage() {
     const [reportType, setReportType] = useState('SALARY_SLIP'); // Default to Salary Slip
     const [isExportingGeneral, setIsExportingGeneral] = useState(false);
     const [isExportingBatch, setIsExportingBatch] = useState(false);
-    const [employees, setEmployees] = useState<{ id: string, name: string, role: string }[]>([]);
+    const [employees, setEmployees] = useState<{ id: string, name: string, role: string, dismissalDate?: string }[]>([]);
     const [selectedEmployeeId, setSelectedEmployeeId] = useState('');
+    const [showDismissedEmployees, setShowDismissedEmployees] = useState(false);
     const [operationStatus, setOperationStatus] = useState<{ type: 'success' | 'error', message: string } | null>(null);
 
     // Backup State
@@ -82,6 +84,10 @@ export default function DataPage() {
     const isPersonalReport = reportType === 'SALARY_SLIP' || reportType === 'DETAILIZATION';
     const personalReportTitle = reportType === 'DETAILIZATION' ? 'Детализация' : 'Расчетный лист';
     const personalReportFilePrefix = reportType === 'DETAILIZATION' ? 'Детализация' : 'Расчетный_лист';
+    const exportEmployees = employees.filter(employee =>
+        employee.role !== 'MANAGER' && (showDismissedEmployees || !isEmployeeDismissed(employee))
+    );
+    const selectedEmployee = exportEmployees.find(employee => employee.id === selectedEmployeeId);
 
     const handleExport = async (mode: 'GENERAL' | 'INDIVIDUAL') => {
         setOperationStatus(null);
@@ -297,9 +303,10 @@ export default function DataPage() {
                                         </div>
                                         
                                         <div className="mt-auto flex flex-col gap-3">
+                                            <label htmlFor="employee-select" className="sr-only">Сотрудник для индивидуального отчета</label>
                                             <select 
                                                 id="employee-select"
-                                                value={selectedEmployeeId}
+                                                value={selectedEmployee?.id || ''}
                                                 onChange={(e) => {
                                                     setSelectedEmployeeId(e.target.value);
                                                     setOperationStatus(null);
@@ -307,16 +314,33 @@ export default function DataPage() {
                                                 className="w-full px-4 py-3 border-2 border-zinc-100 rounded-xl focus:border-blue-500 outline-none font-bold bg-white"
                                             >
                                                 <option value="">-- Выбрать --</option>
-                                                {employees.filter(e => e.role !== 'MANAGER').map(e => (
-                                                    <option key={e.id} value={e.id}>{e.name}</option>
+                                                {exportEmployees.map(employee => (
+                                                    <option key={employee.id} value={employee.id} className={isEmployeeDismissed(employee) ? 'text-zinc-500' : undefined}>
+                                                        {getEmployeeDisplayName(employee)}
+                                                    </option>
                                                 ))}
                                             </select>
+                                            <label className="flex w-fit cursor-pointer items-center gap-2 text-sm text-zinc-600">
+                                                <input
+                                                    type="checkbox"
+                                                    checked={showDismissedEmployees}
+                                                    onChange={event => {
+                                                        const show = event.target.checked;
+                                                        setShowDismissedEmployees(show);
+                                                        if (!show && selectedEmployee && isEmployeeDismissed(selectedEmployee)) {
+                                                            setSelectedEmployeeId('');
+                                                        }
+                                                        setOperationStatus(null);
+                                                    }}
+                                                    className="h-4 w-4 accent-blue-600"
+                                                />
+                                                Показывать уволенных
+                                            </label>
                                             
                                             <button
                                                 onClick={async () => {
-                                                    const empId = selectedEmployeeId;
                                                     setOperationStatus(null);
-                                                    if (!empId) {
+                                                    if (!selectedEmployee) {
                                                         setOperationStatus({ type: 'error', message: 'Выберите сотрудника для индивидуального отчета.' });
                                                         return;
                                                     }
@@ -327,14 +351,14 @@ export default function DataPage() {
                                                         const res = await fetch('/api/reports/excel', {
                                                             method: 'POST',
                                                             headers: { 'Content-Type': 'application/json' },
-                                                            body: JSON.stringify({ date, type: reportType, employeeId: empId })
+                                                            body: JSON.stringify({ date, type: reportType, employeeId: selectedEmployee.id })
                                                         });
                                                         if (!res.ok) throw new Error();
                                                         const blob = await res.blob();
                                                         const url = window.URL.createObjectURL(blob);
                                                         const a = document.createElement('a');
                                                         a.href = url;
-                                                        const empName = employees.find(e => e.id === empId)?.name || 'Employee';
+                                                        const empName = selectedEmployee.name;
                                                         a.download = `${personalReportFilePrefix}_${empName.replace(/\\s+/g, '_')}_${exportDate}.xlsx`;
                                                         a.click();
                                                         window.URL.revokeObjectURL(url);

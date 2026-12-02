@@ -3,7 +3,7 @@ import { prisma } from '@/lib/prisma';
 import { startOfMonth, endOfMonth, format, parseISO } from 'date-fns';
 import { ru } from 'date-fns/locale';
 import JSZip from 'jszip';
-import type { Prisma, RegistrationKpi } from '@prisma/client';
+import type { Prisma } from '@prisma/client';
 import { shouldIncludeActingLeadBonus } from '@/lib/acting-lead-policy';
 import { buildDetailizationWorkbook } from '@/lib/report-detailization';
 import { calculateSeniorityBonus, getEmployeeRoleLabel } from '@/lib/employee-roles';
@@ -12,12 +12,6 @@ import { ARCHIVE_WORK_REPORT_LABEL } from './report-labels';
 type EmployeeWithSalaryHistory = Prisma.EmployeeGetPayload<{
     include: { salaryHistory: true };
 }>;
-
-type RegistrationCriterionKey = 'criterion1' | 'criterion2' | 'criterion3';
-
-function getRegistrationCriterion(record: RegistrationKpi, key: RegistrationCriterionKey) {
-    return Number(record[key]) || 0;
-}
 
 export class ReportService {
     static async generateExcel(date: string, type: string, employeeId?: string) {
@@ -593,7 +587,7 @@ export class ReportService {
                     kpiBonus = Math.round(kpiBonus * coeff);
                 }
 
-                const seniority = calculateSeniorityBonus(emp, effectiveBaseSalary);
+                const seniority = calculateSeniorityBonus(emp, effectiveBaseSalary, endDate);
                 const seniorityBonus = seniority.bonus;
 
                 const baseShiftPay = Math.round(hourlyBase * hoursWorked);
@@ -768,7 +762,7 @@ export class ReportService {
 
         const worksheet = workbook.addWorksheet('Расчетный лист');
 
-        // === STYLES (exactly matching template) ===
+        // === STYLES ===
         const borderThin = { top: { style: 'thin' }, left: { style: 'thin' }, bottom: { style: 'thin' }, right: { style: 'thin' } } as ExcelJS.Borders;
         const fontA8 = { size: 8, name: 'Arial' } as Partial<ExcelJS.Font>;
         const fontA8b = { bold: true, size: 8, name: 'Arial' } as Partial<ExcelJS.Font>;
@@ -778,7 +772,6 @@ export class ReportService {
         const fontA11b = { bold: true, size: 11, name: 'Arial' } as Partial<ExcelJS.Font>;
         const wrapTop = { vertical: 'top', wrapText: true } as Partial<ExcelJS.Alignment>;
         const centerMid = { horizontal: 'center', vertical: 'middle' } as Partial<ExcelJS.Alignment>;
-        const centerMidWrap = { horizontal: 'center', vertical: 'middle', wrapText: true } as Partial<ExcelJS.Alignment>;
         const centerTop = { horizontal: 'center', vertical: 'top' } as Partial<ExcelJS.Alignment>;
         const centerTopWrap = { horizontal: 'center', vertical: 'top', wrapText: true } as Partial<ExcelJS.Alignment>;
         const leftTop = { horizontal: 'left', vertical: 'top' } as Partial<ExcelJS.Alignment>;
@@ -786,8 +779,7 @@ export class ReportService {
         const rightMid = { horizontal: 'right', vertical: 'middle' } as Partial<ExcelJS.Alignment>;
         const rightTop = { horizontal: 'right', vertical: 'top' } as Partial<ExcelJS.Alignment>;
 
-        // === COLUMN WIDTHS (exact from template) ===
-        const colWidths = [3.5,3.5,3.5,3.5,3.5,3.5,7.66,7.16,6.16,4.83,5.16,5.83,3.5,3.5,3.5,3.5,3.5,3.5,5.66,3.5];
+        const colWidths = [3.5, 3.5, 3.5, 3.5, 3.5, 3.5, 7.66, 7.16, 6.16, 4.83, 5.16, 5.83];
         worksheet.columns = colWidths.map(w => ({ width: w }));
 
         // Helper to style a merged range's master cell
@@ -801,20 +793,20 @@ export class ReportService {
 
         // === ROW 1: Organization ===
         worksheet.getRow(1).height = 24.95;
-        worksheet.mergeCells('A1:J1');
+        worksheet.mergeCells('A1:L1');
         sc('A1', 'Организация: Первый ДМЦ', fontA11b, centerTop);
 
         // === ROW 2: Title ===
         worksheet.getRow(2).height = 12;
-        worksheet.mergeCells('A2:K2');
+        worksheet.mergeCells('A2:L2');
         sc('A2', `РАСЧЕТНЫЙ ЛИСТОК ЗА ${monthYearRu}`, fontA9, { horizontal: 'center' } as Partial<ExcelJS.Alignment>);
 
         // === ROW 3: FIO + Pay ===
-        worksheet.getRow(3).height = 12;
-        worksheet.mergeCells('A3:D3');
-        sc('A3', 'ФИО ______________________________________________', fontA9b, leftTopWrap);
-        worksheet.mergeCells('E3:S3');
-        sc('E3', employee.name, fontA9b, centerTopWrap);
+        worksheet.getRow(3).height = 32;
+        worksheet.mergeCells('A3:B3');
+        sc('A3', 'ФИО:', fontA9b, { ...leftTop, vertical: 'middle' });
+        worksheet.mergeCells('C3:H3');
+        sc('C3', employee.name, fontA9b, { ...leftTopWrap, vertical: 'middle' });
 
         // === Calculations ===
         const effectiveBaseSalary = (employee as EmployeeWithSalaryHistory).salaryHistory?.[0]?.baseSalary ?? employee.baseSalary;
@@ -870,7 +862,7 @@ export class ReportService {
             checklistBonus = Math.round(checklistBonus * coeff);
             qualityBonus = Math.round(qualityBonus * coeff);
         }
-        const seniority = calculateSeniorityBonus(employee, effectiveBaseSalary);
+        const seniority = calculateSeniorityBonus(employee, effectiveBaseSalary, endDate);
         const seniorityPct = seniority.percent;
         const seniorityBonus = seniority.bonus;
 
@@ -878,21 +870,21 @@ export class ReportService {
         const tax = Math.round(totalAccrued * 0.13);
         const toPay = totalAccrued - tax;
 
-        // K vyplate
-        sc('T3', 'К выплате:', fontA9b, { vertical: 'top' } as Partial<ExcelJS.Alignment>);
-        worksheet.mergeCells('AD3:AG3');
-        sc('AD3', toPay, fontA9b, rightTop);
+        worksheet.mergeCells('I3:J3');
+        sc('I3', 'К выплате:', fontA9b, centerMid);
+        worksheet.mergeCells('K3:L3');
+        sc('K3', toPay, fontA9b, rightMid);
 
         // === ROW 4: Position ===
-        worksheet.getRow(4).height = 11.25;
+        worksheet.getRow(4).height = 24;
         sc('A4', 'Должность:', fontA8, { vertical: 'top' } as Partial<ExcelJS.Alignment>);
         worksheet.mergeCells('E4:L4');
         sc('E4', employee.role === 'ADMIN' ? 'Администратор регистратуры' : getEmployeeRoleLabel(employee.role), fontA8, { vertical: 'top', wrapText: true } as Partial<ExcelJS.Alignment>);
 
         // === ROW 5: Department ===
-        worksheet.getRow(5).height = 15.75;
+        worksheet.getRow(5).height = 24;
         sc('A5', 'Подразделение:', fontA8, { vertical: 'top' } as Partial<ExcelJS.Alignment>);
-        worksheet.mergeCells('E5:S5');
+        worksheet.mergeCells('E5:L5');
         sc('E5', employee.branch || 'Информационно-аналитический отдел поликлиники', fontA8, { vertical: 'top', wrapText: true } as Partial<ExcelJS.Alignment>);
 
         // === ROW 6: Salary ===
@@ -904,6 +896,7 @@ export class ReportService {
 
         // === ROW 7: Section label ===
         worksheet.getRow(7).height = 15.75;
+        worksheet.mergeCells('A7:L7');
         sc('A7', 'Состав начислений', fontA8b, { vertical: 'top' } as Partial<ExcelJS.Alignment>);
 
         // ==========================
@@ -918,10 +911,6 @@ export class ReportService {
         sc('H8', 'Расчетная база', fontA8b, centerTopWrap, true);
         worksheet.mergeCells('K8:L9');
         sc('K8', 'Начислено (руб.)', fontA8b, centerTopWrap, true);
-        worksheet.mergeCells('M8:O9');
-        sc('M8', 'Удержано (руб.) 13%', fontA8b, centerTopWrap, true);
-        worksheet.mergeCells('P8:S9');
-        sc('P8', 'Сумма', fontA8b, centerTop, true);
 
         // Data rows helper for section 1
         const addSec1Row = (rowNum: number, label: string, base: string, accrued: number) => {
@@ -929,15 +918,9 @@ export class ReportService {
             worksheet.mergeCells(`A${rowNum}:G${rowNum}`);
             worksheet.mergeCells(`H${rowNum}:J${rowNum}`);
             worksheet.mergeCells(`K${rowNum}:L${rowNum}`);
-            worksheet.mergeCells(`M${rowNum}:O${rowNum}`);
-            worksheet.mergeCells(`P${rowNum}:S${rowNum}`);
-            const rowTax = Math.round(accrued * 0.13);
-            const rowSum = accrued - rowTax;
             sc(`A${rowNum}`, label, fontA8, wrapTop, true);
             sc(`H${rowNum}`, base, fontA8, centerMid, true);
             sc(`K${rowNum}`, accrued, fontA8, centerMid, true);
-            sc(`M${rowNum}`, rowTax, fontA8, centerMid, true);
-            sc(`P${rowNum}`, rowSum, fontA8, rightMid, true);
         };
 
         addSec1Row(10, 'Оклад по дням', `${daysWorked} дней`, Math.round(shiftPay));
@@ -957,212 +940,18 @@ export class ReportService {
         worksheet.mergeCells('A21:G21');
         worksheet.mergeCells('H21:J21');
         worksheet.mergeCells('K21:L21');
-        worksheet.mergeCells('M21:O21');
-        worksheet.mergeCells('P21:S21');
         sc('A21', 'Всего начислено', fontA10b, { horizontal: 'left' } as Partial<ExcelJS.Alignment>, true);
         sc('H21', format(startDate, 'yyyy-MM-dd'), fontA10b, rightTop, true);
         sc('K21', totalAccrued, fontA10b, rightTop, true);
-        sc('M21', tax, fontA10b, centerTop, true);
-        sc('P21', toPay, fontA10b, rightTop, true);
 
-        // ==========================
-        // SECTION 2: Intensity details
-        // ==========================
-        // Row 23: Title
-        worksheet.mergeCells('A23:S23');
-        sc('A23', '2. Детализация доплаты за интенсивность работы (от выручки)', fontA8b, leftTopWrap);
-
-        // Rows 24-29: Reference table
-        const refData = [[120000, 1], [130000, 1.1], [140000, 1.2], [150000, 1.3], [160000, 1.4], [170000, 1.5]];
-        refData.forEach((rd, i) => {
-            const r = 24 + i;
-            worksheet.mergeCells(`A${r}:G${r}`);
-            sc(`A${r}`, rd[0], fontA8, { horizontal: 'center' } as Partial<ExcelJS.Alignment>, true);
-            sc(`H${r}`, rd[1], fontA8, {} as Partial<ExcelJS.Alignment>, true);
-        });
-
-        // Row 31: daily header
-        worksheet.mergeCells('A31:G31');
-        sc('A31', 'число', fontA8, { horizontal: 'center' } as Partial<ExcelJS.Alignment>, true);
-        sc('H31', 'сумма', fontA8, {} as Partial<ExcelJS.Alignment>, true);
-
-        // Daily intensity rows starting at 32
-        let curRow = 32;
-        const intensityShifts = shifts.filter(s => s.type === 'REGULAR' && s.coefficient > 1);
-        intensityShifts.forEach(s => {
-            worksheet.mergeCells(`A${curRow}:G${curRow}`);
-            const d = parseISO(s.date);
-            sc(`A${curRow}`, d, fontA8, { horizontal: 'center' } as Partial<ExcelJS.Alignment>, true);
-            worksheet.getCell(`A${curRow}`).numFmt = 'DD.MM.YYYY';
-            sc(`H${curRow}`, Math.round(hourlyBase * s.hours * (s.coefficient - 1)), fontA8, {} as Partial<ExcelJS.Alignment>, true);
-            curRow++;
-        });
-
-        // Итого за месяц
-        worksheet.mergeCells(`A${curRow}:G${curRow}`);
-        sc(`A${curRow}`, 'Итого за месяц ', fontA8b, { horizontal: 'center' } as Partial<ExcelJS.Alignment>, true);
-        sc(`H${curRow}`, Math.round(intensityTotal), fontA8b, {} as Partial<ExcelJS.Alignment>, true);
-        curRow++;
-
-        // ==========================
-        // SECTION 3: Checklist
-        // ==========================
-        curRow += 1; // blank row
-        worksheet.getRow(curRow).height = 13.5;
-        worksheet.mergeCells(`A${curRow}:S${curRow}`);
-        sc(`A${curRow}`, '3. Детализация доплаты за качество обслуживания (чек-лист)', fontA8b, leftTopWrap);
-        curRow++;
-
-        // Header row
-        worksheet.getRow(curRow).height = 23.25;
-        worksheet.mergeCells(`A${curRow}:G${curRow}`);
-        sc(`A${curRow}`, 'Критерии чек-листа (KPI)', fontA8b, centerMid, true);
-        worksheet.mergeCells(`H${curRow}:J${curRow}`);
-        sc(`H${curRow}`, 'Максимально балл', fontA8b, centerMidWrap, true);
-        worksheet.mergeCells(`K${curRow}:O${curRow}`);
-        sc(`K${curRow}`, 'Фактический балл', fontA8b, centerMidWrap, true);
-        worksheet.mergeCells(`P${curRow}:S${curRow}`);
-        curRow++;
-
-        const getAvgCrit = (crit: keyof typeof dailyChecklists[0]) => {
-            if (dailyChecklists.length === 0) return 0;
-            return dailyChecklists.reduce((sum, c) => sum + (Number(c[crit]) || 0), 0) / dailyChecklists.length;
-        };
-
-        const critLabels = [
-            ['1. Внешний вид и дисциплина', 16.5],
-            ['2. Приветствие и первичный контакт', 21],
-            ['3. Соблюдение алгоритма прием и этапов обслуживания', 24.75],
-            ['4. Стимулирование пользования услугами центра', 22.5],
-            ['5. Работа с возражениями и конфликты', 22.5],
-            ['6. Завершение контакта', 15],
-        ];
-
-        critLabels.forEach((item, i) => {
-            const label = item[0] as string;
-            const h = item[1] as number;
-            worksheet.getRow(curRow).height = h;
-            worksheet.mergeCells(`A${curRow}:G${curRow}`);
-            sc(`A${curRow}`, label, fontA8, wrapTop, true);
-            worksheet.mergeCells(`H${curRow}:J${curRow}`);
-            sc(`H${curRow}`, 1, fontA8, centerMid, true);
-            worksheet.mergeCells(`K${curRow}:O${curRow}`);
-            sc(`K${curRow}`, Math.round(getAvgCrit(`criterion${i + 1}` as RegistrationCriterionKey)) / 100, fontA8, centerMid, true);
-            worksheet.mergeCells(`P${curRow}:S${curRow}`);
-            curRow++;
-        });
-
-        // Итого баллов
-        worksheet.mergeCells(`A${curRow}:G${curRow}`);
-        sc(`A${curRow}`, 'Итого баллов: ', fontA8b, centerMid, true);
-        worksheet.mergeCells(`H${curRow}:J${curRow}`);
-        sc(`H${curRow}`, 1, fontA8b, centerMid, true);
-        worksheet.mergeCells(`K${curRow}:O${curRow}`);
-        const avgCritTotal = critLabels.reduce((sum, _, i) => sum + (Math.round(getAvgCrit(`criterion${i + 1}` as RegistrationCriterionKey)) / 100), 0) / 6;
-        sc(`K${curRow}`, Math.round(avgCritTotal * 100) / 100, fontA8b, centerMid, true);
-        worksheet.mergeCells(`P${curRow}:S${curRow}`);
-        curRow++;
-
-        // ==========================
-        // SECTION 4: Card quality  
-        // ==========================
-        curRow += 1; // blank row
-        worksheet.mergeCells(`A${curRow}:S${curRow}`);
-        sc(`A${curRow}`, '4. Детализация доплаты за качество оформления карт', fontA8b, leftTopWrap);
-        curRow++;
-
-        // Header
-        worksheet.mergeCells(`A${curRow}:G${curRow}`);
-        sc(`A${curRow}`, 'Критерии оценки', fontA8b, centerMid, true);
-        worksheet.mergeCells(`H${curRow}:J${curRow}`);
-        sc(`H${curRow}`, 'Максимально балл', fontA8b, centerMidWrap, true);
-        worksheet.mergeCells(`K${curRow}:O${curRow}`);
-        sc(`K${curRow}`, 'Фактический балл', fontA8b, centerMidWrap, true);
-        worksheet.mergeCells(`P${curRow}:S${curRow}`);
-        curRow++;
-
-        const totalRegCount = regs.reduce((s, r) => s + (r.count || 1), 0);
-
-        const regLabels = ['1. Правильность заполнения карт', '2. Указана эл.почта', '3. Указано доверенное лицо'];
-        regLabels.forEach((l, i) => {
-            worksheet.mergeCells(`A${curRow}:G${curRow}`);
-            sc(`A${curRow}`, l, fontA8, wrapTop, true);
-            // H = total checks, I-J = max score per check (1)
-            sc(`H${curRow}`, totalRegCount, fontA8, centerMid, true);
-            worksheet.mergeCells(`I${curRow}:J${curRow}`);
-            sc(`I${curRow}`, 1, fontA8, centerMid, true);
-            worksheet.mergeCells(`K${curRow}:L${curRow}`);
-            const key = `criterion${i + 1}` as RegistrationCriterionKey;
-            const factScore = regs.reduce((s, r) => s + getRegistrationCriterion(r, key), 0);
-            sc(`K${curRow}`, factScore, fontA8, centerMid, true);
-            worksheet.mergeCells(`M${curRow}:O${curRow}`);
-            const pct = totalRegCount > 0 ? factScore / totalRegCount : 0;
-            sc(`M${curRow}`, Math.round(pct * 10000) / 10000, fontA8, centerMid, true);
-            worksheet.mergeCells(`P${curRow}:S${curRow}`);
-            curRow++;
-        });
-
-        // Итого row
-        worksheet.mergeCells(`A${curRow}:G${curRow}`);
-        sc(`A${curRow}`, 'Итого:', fontA8b, centerMid, true);
-        sc(`H${curRow}`, totalRegCount * 3, fontA8b, centerMid, true);
-        worksheet.mergeCells(`K${curRow}:L${curRow}`);
-        const totalRegFactScore = regLabels.reduce((s, _, i) => {
-            const key = `criterion${i + 1}` as RegistrationCriterionKey;
-            return s + regs.reduce((rs, r) => rs + getRegistrationCriterion(r, key), 0);
-        }, 0);
-        sc(`K${curRow}`, totalRegFactScore, fontA8b, centerMid, true);
-        worksheet.mergeCells(`M${curRow}:O${curRow}`);
-        const avgRegPct = regLabels.length > 0 ? regLabels.reduce((s, _, i) => {
-            const key = `criterion${i + 1}` as RegistrationCriterionKey;
-            const fs = regs.reduce((rs, r) => rs + getRegistrationCriterion(r, key), 0);
-            return s + (totalRegCount > 0 ? fs / totalRegCount : 0);
-        }, 0) / regLabels.length : 0;
-        sc(`M${curRow}`, Math.round(avgRegPct * 10000) / 10000, fontA8b, centerMid, true);
-        worksheet.mergeCells(`P${curRow}:Q${curRow}`);
-        curRow++;
-
-        // ==========================
-        // SECTION 5: Sales
-        // ==========================
-        curRow += 1;
-        worksheet.getRow(curRow).height = 11.25;
-        worksheet.mergeCells(`A${curRow}:S${curRow}`);
-        sc(`A${curRow}`, '5. Детализация начислений % от продаж', fontA8b, leftTopWrap);
-        curRow++;
-
-        // Header  
-        worksheet.getRow(curRow).height = 24.75;
-        worksheet.mergeCells(`A${curRow}:G${curRow}`);
-        sc(`A${curRow}`, 'Наименование акции/услуги', fontA8b, centerMidWrap, true);
-        worksheet.mergeCells(`H${curRow}:J${curRow}`);
-        sc(`H${curRow}`, 'Сумма продаж', fontA8b, centerMidWrap, true);
-        worksheet.mergeCells(`K${curRow}:L${curRow}`);
-        sc(`K${curRow}`, '%', fontA8b, centerMid, true);
-        worksheet.mergeCells(`M${curRow}:O${curRow}`);
-        sc(`M${curRow}`, 'Итого ', fontA8b, centerMid, true);
-        curRow++;
-
-        sales.forEach(s => {
-            worksheet.mergeCells(`A${curRow}:G${curRow}`);
-            sc(`A${curRow}`, s.productName, fontA8, wrapTop, true);
-            worksheet.mergeCells(`H${curRow}:J${curRow}`);
-            sc(`H${curRow}`, s.price, fontA8, centerMid, true);
-            worksheet.mergeCells(`K${curRow}:L${curRow}`);
-            const pct = s.price > 0 ? s.bonus / s.price : 0;
-            sc(`K${curRow}`, Math.round(pct * 100) / 100, fontA8, centerMid, true);
-            worksheet.mergeCells(`M${curRow}:O${curRow}`);
-            sc(`M${curRow}`, s.bonus, fontA8, centerMid, true);
-            curRow++;
-        });
-
-        // Sales итого
-        worksheet.mergeCells(`A${curRow}:G${curRow}`);
-        sc(`A${curRow}`, 'Итого: ', fontA8b, centerMid, true);
-        worksheet.mergeCells(`H${curRow}:J${curRow}`);
-        sc(`H${curRow}`, salesTotal, fontA8b, centerMid, true);
-        worksheet.mergeCells(`M${curRow}:O${curRow}`);
-        sc(`M${curRow}`, salesBonus, fontA8b, centerMid, true);
+        for (const [row, label] of [[23, 'Утверждено (руководитель службы заботы)'], [24, 'Сотрудник']] as const) {
+            worksheet.getRow(row).height = 20;
+            worksheet.mergeCells(row, 1, row, 8);
+            sc('A' + row, label, fontA9, { ...leftTopWrap, vertical: 'middle' });
+            for (let column = 9; column <= 12; column++) {
+                worksheet.getCell(row, column).border = { bottom: { style: 'thin' } };
+            }
+        }
 
         return workbook;
     }
@@ -1272,7 +1061,7 @@ export class ReportService {
         const cardCreationCount = monthlyChecklist?.cardCreation || 0;
         const cardCreationBonus = cardCreationCount * 60;
 
-        const seniority = calculateSeniorityBonus(employee, effectiveBaseSalary);
+        const seniority = calculateSeniorityBonus(employee, effectiveBaseSalary, endDate);
         const seniorityPercent = seniority.percent;
         const seniorityBonus = seniority.bonus;
 

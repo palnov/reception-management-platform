@@ -12,6 +12,7 @@ import { MonthClosureControls } from '@/components/MonthClosureControls';
 import { ConfirmPanel } from '@/components/ConfirmPanel';
 import { EmptyState } from '@/components/EmptyState';
 import { InlineStatus } from '@/components/InlineStatus';
+import { getEmployeeDisplayName, isEmployeeDismissed } from '@/lib/employee-status';
 
 interface Employee {
     id: string;
@@ -408,10 +409,9 @@ export default function SalesPage() {
                             if (e.role === 'MANAGER') return false;
                             const hasSales = sales.some(s => s.employeeId === e.id);
                             if (hasSales) return true;
-                            const today = new Date().toISOString().split('T')[0];
-                            return (!e.dismissalDate || e.dismissalDate > today);
+                            return !isEmployeeDismissed(e);
                         }).map(emp => (
-                            <option key={emp.id} value={emp.id}>{emp.name}</option>
+                            <option key={emp.id} value={emp.id}>{getEmployeeDisplayName(emp)}</option>
                         ))}
                     </select>
                 </div>
@@ -431,8 +431,7 @@ export default function SalesPage() {
                         if (e.role === 'MANAGER') return false;
                         const hasSales = sales.some(s => s.employeeId === e.id);
                         if (hasSales) return true;
-                        const today = new Date().toISOString().split('T')[0];
-                        return (!e.dismissalDate || e.dismissalDate > today);
+                        return !isEmployeeDismissed(e);
                     }).map(emp => (
                         <button
                             key={emp.id}
@@ -442,7 +441,7 @@ export default function SalesPage() {
                                 : 'text-stone-500 hover:text-stone-900 hover:bg-stone-100'
                                 }`}
                         >
-                            {emp.name} · {sales.filter(s => s.employeeId === emp.id).length}
+                            {getEmployeeDisplayName(emp)} · {sales.filter(s => s.employeeId === emp.id).length}
                         </button>
                     ))}
                 </div>
@@ -570,8 +569,7 @@ export default function SalesPage() {
                                 >
                                     {employees.filter(e => {
                                         if (e.role === 'MANAGER') return false;
-                                        const today = new Date().toISOString().split('T')[0];
-                                        return !e.dismissalDate || e.dismissalDate > today;
+                                        return !isEmployeeDismissed(e);
                                     }).map(e => (
                                         <option key={e.id} value={e.id}>{e.name}</option>
                                     ))}
