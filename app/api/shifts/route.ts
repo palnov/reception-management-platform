@@ -1,10 +1,9 @@
 
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { getSession } from '@/lib/auth';
 import { calculateDiff, logAudit } from '@/lib/audit';
 import { isMonthClosed } from '@/lib/monthStatus';
-import { requireSession } from '@/lib/api-auth';
+import { requireSession, SAFE_EMPLOYEE_SELECT } from '@/lib/api-auth';
 import { clampShiftCoefficient, isSelfServiceShiftRole } from '@/lib/employee-roles';
 import { publishScheduleChange } from '@/lib/realtime-publisher';
 import type { AuditLog } from '@prisma/client';
@@ -69,7 +68,9 @@ export async function GET(request: Request) {
                 isDeleted: false
             },
             include: {
-                employee: true
+                employee: {
+                    select: SAFE_EMPLOYEE_SELECT
+                }
             }
         });
 
@@ -116,33 +117,41 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-    const session = await getSession();
-    if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const auth = await requireSession();
+    if (auth.response) return auth.response;
+    const session = auth.session;
 
-    const role = session.employee?.role;
+    const role = session.employee.role;
     if (role !== 'MANAGER' && role !== 'SENIOR' && !isSelfServiceShiftRole(role)) {
         return NextResponse.json({ error: 'Access Denied' }, { status: 403 });
     }
 
-    const body = await request.json() as ShiftPayload;
-    const { id, date, employeeId, cabinetClosed, centerClosed } = body;
-    const { isTrainee, coefficient } = body;
-    let { type, hours, isActingLead } = body;
-
-    if (await isMonthClosed(date)) {
-        return NextResponse.json({ error: 'Month is closed for editing' }, { status: 403 });
-    }
-
     try {
+        const body = await request.json() as ShiftPayload;
+        const { id, date, employeeId, cabinetClosed, centerClosed } = body;
+        const { isTrainee, coefficient } = body;
+        let { type, hours, isActingLead } = body;
+
+        if (!date || !employeeId) {
+            return NextResponse.json({ error: 'Date and employeeId are required' }, { status: 400 });
+        }
+
+        if (await isMonthClosed(date)) {
+            return NextResponse.json({ error: 'Month is closed for editing' }, { status: 403 });
+        }
+
         const emp = await prisma.employee.findUnique({
             where: { id: employeeId },
             select: { hireDate: true, dismissalDate: true, role: true, maxCoefficient: true }
         });
+        if (!emp) {
+            return NextResponse.json({ error: 'Employee not found' }, { status: 404 });
+        }
         const normalizedCoefficient = clampShiftCoefficient(coefficient, emp);
-        if (emp?.dismissalDate && date >= emp.dismissalDate) {
+        if (emp.dismissalDate && date >= emp.dismissalDate) {
             return NextResponse.json({ error: `Employee dismissed on ${emp.dismissalDate}. Cannot create shift on ${date}.` }, { status: 400 });
         }
-        if (emp?.hireDate && date < emp.hireDate) {
+        if (emp.hireDate && date < emp.hireDate) {
             return NextResponse.json({ error: `Employee hired on ${emp.hireDate}. Cannot create shift on ${date}.` }, { status: 400 });
         }
 
@@ -150,11 +159,26 @@ export async function POST(request: Request) {
             // Update existing (by ID)
             const existingById = await prisma.shift.findUnique({ where: { id } });
             const existing = existingById || await prisma.shift.findFirst({
-                where: { employeeId, date },
+                where: {
+                    employeeId,
+                    date,
+                    ...(isSelfServiceShiftRole(role) ? { isDeleted: false } : {})
+                },
             });
             if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 });
 
-            if (!await canEditShiftForSession(role, session.employee.id, existing.employeeId)) {
+            if (isSelfServiceShiftRole(role) && existing.isDeleted) {
+                return NextResponse.json({ error: 'Not found' }, { status: 404 });
+            }
+
+            if (existing.date !== date && await isMonthClosed(existing.date)) {
+                return NextResponse.json({ error: 'Month is closed for editing' }, { status: 403 });
+            }
+
+            if (
+                !await canEditShiftForSession(role, session.employee.id, existing.employeeId) ||
+                (employeeId !== existing.employeeId && !await canEditShiftForSession(role, session.employee.id, employeeId))
+            ) {
                 return NextResponse.json({ error: 'Access Denied' }, { status: 403 });
             }
 
@@ -206,7 +230,8 @@ export async function POST(request: Request) {
             const existing = await prisma.shift.findFirst({
                 where: {
                     employeeId,
-                    date: date
+                    date: date,
+                    ...(isSelfServiceShiftRole(role) ? { isDeleted: false } : {})
                 }
             });
 
@@ -309,39 +334,44 @@ export async function POST(request: Request) {
 }
 
 export async function DELETE(request: Request) {
-    const session = await getSession();
-    if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    try {
+        const auth = await requireSession();
+        if (auth.response) return auth.response;
+        const session = auth.session;
 
-    const role = session.employee?.role;
-    if (role !== 'MANAGER' && role !== 'SENIOR') {
-        return NextResponse.json({ error: 'Access Denied' }, { status: 403 });
+        const role = session.employee.role;
+        if (role !== 'MANAGER' && role !== 'SENIOR') {
+            return NextResponse.json({ error: 'Access Denied' }, { status: 403 });
+        }
+
+        const { searchParams } = new URL(request.url);
+        const id = searchParams.get('id');
+
+        if (!id) return NextResponse.json({ error: 'ID required' }, { status: 400 });
+
+        const existing = await prisma.shift.findUnique({ where: { id } });
+        if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+
+        if (!await canEditShiftForSession(role, session.employee.id, existing.employeeId)) {
+            return NextResponse.json({ error: 'Access Denied' }, { status: 403 });
+        }
+
+        if (await isMonthClosed(existing.date)) {
+            return NextResponse.json({ error: 'Month is closed for editing' }, { status: 403 });
+        }
+
+        if (!existing.isDeleted) {
+            await prisma.shift.update({
+                where: { id },
+                data: { isDeleted: true }
+            });
+            await logAudit('SHIFT', id, 'DELETE', existing, session);
+            await publishScheduleChange(existing.date.slice(0, 7));
+        }
+
+        return NextResponse.json({ success: true });
+    } catch (error) {
+        console.error('API_SHIFTS_DELETE_ERROR:', error);
+        return NextResponse.json({ error: 'Failed' }, { status: 500 });
     }
-
-    const { searchParams } = new URL(request.url);
-    const id = searchParams.get('id');
-
-    if (!id) return NextResponse.json({ error: 'ID required' }, { status: 400 });
-
-    const existing = await prisma.shift.findUnique({ where: { id } });
-    if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 });
-
-    if (!await canEditShiftForSession(role, session.employee.id, existing.employeeId)) {
-        return NextResponse.json({ error: 'Access Denied' }, { status: 403 });
-    }
-
-    if (await isMonthClosed(existing.date)) {
-        return NextResponse.json({ error: 'Month is closed for editing' }, { status: 403 });
-    }
-
-    if (existing) {
-        await logAudit('SHIFT', id, 'DELETE', existing, session); // Log what was deleted
-        // Soft delete instead of hard delete
-        await prisma.shift.update({
-            where: { id },
-            data: { isDeleted: true }
-        });
-    }
-
-    await publishScheduleChange(existing.date.slice(0, 7));
-    return NextResponse.json({ success: true });
 }

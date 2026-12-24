@@ -8,6 +8,7 @@ const employeesPage = read('app/employees/page.tsx');
 const employeeApi = read('app/api/employees/route.ts');
 const kpiClient = read('app/kpi/KpiClient.tsx');
 const reportService = read('lib/report-service.ts');
+const payrollLib = read('lib/payroll.ts');
 const shiftApi = read('app/api/shifts/route.ts');
 const batchShiftApi = read('app/api/shifts/batch/route.ts');
 const scheduleTypes = read('app/schedule/schedule-types.ts');
@@ -32,8 +33,9 @@ assert.match(employeeRoles, /calculateSeniorityBonus/, 'Employee role helper mus
 assert.match(employeesPage, /Надбавка за выслугу/, 'Employees form must show seniority bonus checkbox');
 assert.match(employeesPage, /Для менеджера по госпитализации надбавка за выслугу не предусмотрена/, 'Employees form must explain disabled seniority bonus rule');
 assert.match(employeesPage, /disabled=\{!canReceiveSeniorityBonus\}/, 'Seniority bonus checkbox must be disabled when the role is not eligible');
-assert.match(kpiClient, /calculateSeniorityBonus/, 'KPI screen must use shared seniority calculation');
-assert.match(reportService, /calculateSeniorityBonus/, 'Excel reports must use shared seniority calculation');
+assert.match(payrollLib, /calculateSeniorityBonus/, 'Unified payroll must use shared seniority calculation');
+assert.match(kpiClient, /calculateEmployeePayroll/, 'KPI screen must use unified payroll calculation');
+assert.match(reportService, /calculateEmployeePayroll/, 'Excel reports must use unified payroll calculation');
 
 assert.doesNotMatch(shiftApi, /Math\.min\([^;\n]+,\s*1\.5\)/, 'Single shift API must not hard-code 1.5 coefficient cap');
 assert.doesNotMatch(batchShiftApi, /Math\.min\([^;\n]+,\s*1\.5\)/, 'Batch shift API must not hard-code 1.5 coefficient cap');

@@ -31,6 +31,9 @@ model Employee {
   roleHistory       EmployeeRoleHistory[]
   salaryHistory     EmployeeSalaryHistory[]
   dailyChecklists   DailyChecklist[]
+
+  @@index([seniorId])
+  @@index([sortOrder])
 }
 
 model EmployeeRoleHistory {
@@ -73,6 +76,9 @@ model Shift {
   createdBy     String?
   isDeleted     Boolean  @default(false)
   employee      Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@index([date, isDeleted])
+  @@index([employeeId, date])
 }
 
 model KpiRecord {
@@ -86,6 +92,9 @@ model KpiRecord {
   createdAt    String   @default("")
   createdBy    String?
   employee     Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@index([date])
+  @@index([employeeId, date])
 }
 
 model MonthlyNorm {
@@ -123,6 +132,9 @@ model PromotionSale {
   createdAt   String   @default("")
   createdBy   String?
   employee    Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@index([date])
+  @@index([employeeId, date])
 }
 
 model RegistrationKpi {
@@ -141,6 +153,7 @@ model RegistrationKpi {
   employee   Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
 
   @@unique([employeeId, date])
+  @@index([date])
 }
 
 model DailyChecklist {
@@ -160,7 +173,7 @@ model DailyChecklist {
   employee   Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
 
   @@unique([employeeId, date])
-  @@index([employeeId, date])
+  @@index([date])
 }
 
 model AuditLog {
@@ -172,6 +185,8 @@ model AuditLog {
   changedByRole String
   timestamp     String
   details       String?
+
+  @@index([entityType, entityId, timestamp])
 }
 
 model ClosedMonth {

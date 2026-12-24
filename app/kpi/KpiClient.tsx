@@ -5,7 +5,7 @@ import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useSharedMonth } from '@/lib/useSharedMonth';
 import { format, startOfMonth, endOfMonth, subMonths, addMonths } from 'date-fns';
 import { ru } from 'date-fns/locale';
-import { ChevronLeft, ChevronRight, CheckCircle, X, Crown, BadgeCheck, User, ChevronsLeft, ChevronsRight } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Crown, BadgeCheck, User, ChevronsLeft, ChevronsRight } from 'lucide-react';
 import { InfoTooltip } from '@/components/InfoTooltip';
 import { Tooltip } from '@/components/Tooltip';
 import { useMonthStatus } from '@/lib/useMonthStatus';
@@ -15,7 +15,7 @@ import { EmptyState } from '@/components/EmptyState';
 import { InlineStatus } from '@/components/InlineStatus';
 import type { KpiOverview } from '@/lib/overview-data';
 import { shouldIncludeActingLeadBonus } from '@/lib/acting-lead-policy';
-import { calculateSeniorityBonus } from '@/lib/employee-roles';
+import { calculateEmployeePayroll } from '@/lib/payroll';
 
 interface Employee {
     id: string;
@@ -72,6 +72,7 @@ interface PromotionSale {
     id: string;
     date: string;
     employeeId: string;
+    price?: number;
     bonus: number;
     auditLogs?: AuditLog[];
 }
@@ -131,21 +132,10 @@ export default function KpiPage({ initialMonth, initialData }: KpiClientProps) {
         return name.substring(0, 2).toUpperCase();
     }
 
-    // Entry Form State
-    const [showModal, setShowModal] = useState(false);
-    const [selectedKpiDate, setSelectedKpiDate] = useState(new Date().toISOString().split('T')[0]);
-    const [selectedEmployeeId] = useState<string | null>(null);
     // Inline Editing State for Checklist
     const [editingCell, setEditingCell] = useState<{ empId: string, field: string } | null>(null);
     const [tempValue, setTempValue] = useState<string>('');
-
-    const initialForm = {
-        qualityScore: '100',
-        errorsCount: '0',
-        salesBonus: '0',
-        checkList: '0',
-    };
-    const [formData, setFormData] = useState(initialForm);
+    const savingCellKeyRef = useRef<string | null>(null);
 
     const fetchData = useCallback(async (signal?: AbortSignal) => {
         try {
@@ -208,6 +198,11 @@ export default function KpiPage({ initialMonth, initialData }: KpiClientProps) {
             setEditingCell(null);
             return;
         }
+        const cellKey = `${empId}:${field}`;
+        if (savingCellKeyRef.current === cellKey) {
+            return;
+        }
+        savingCellKeyRef.current = cellKey;
         try {
             const trimmedValue = value.trim();
             const newValue = trimmedValue === '' ? 0 : Number(trimmedValue);
@@ -225,7 +220,6 @@ export default function KpiPage({ initialMonth, initialData }: KpiClientProps) {
                     month,
                     employeeId: empId,
                     [field]: newValue,
-                    updatedBy: currentUser?.name || null
                 }),
             });
 
@@ -252,6 +246,10 @@ export default function KpiPage({ initialMonth, initialData }: KpiClientProps) {
         } catch (e) {
             console.error('Failed to save checklist:', e);
             setPageError('Не удалось сохранить ручной показатель. Попробуйте обновить страницу и повторить ввод.');
+        } finally {
+            if (savingCellKeyRef.current === cellKey) {
+                savingCellKeyRef.current = null;
+            }
         }
     }
 
@@ -259,125 +257,81 @@ export default function KpiPage({ initialMonth, initialData }: KpiClientProps) {
         if (isUserLoading) return [];
 
         const periodEnd = endOfMonth(currentMonth);
+        const monthStr = format(currentMonth, 'yyyy-MM');
 
         let list = employees.filter(e => e.role !== 'MANAGER');
-        // Filter by current user if not manager
         if (currentUser && currentUser.role !== 'MANAGER') {
             list = list.filter(e => e.id === currentUser.id);
         }
 
+        const shiftsByEmp = new Map<string, Shift[]>();
+        for (const s of shifts) {
+            if (s.isDeleted) continue;
+            const arr = shiftsByEmp.get(s.employeeId);
+            if (arr) arr.push(s);
+            else shiftsByEmp.set(s.employeeId, [s]);
+        }
+
+        const kpisByEmp = new Map<string, KpiRecord[]>();
+        for (const k of kpiRecords) {
+            const arr = kpisByEmp.get(k.employeeId);
+            if (arr) arr.push(k);
+            else kpisByEmp.set(k.employeeId, [k]);
+        }
+
+        const salesByEmp = new Map<string, PromotionSale[]>();
+        for (const s of promotionSales) {
+            const arr = salesByEmp.get(s.employeeId);
+            if (arr) arr.push(s);
+            else salesByEmp.set(s.employeeId, [s]);
+        }
+
+        const regsByEmp = new Map<string, RegistrationKpi[]>();
+        for (const r of registrationKpis) {
+            const arr = regsByEmp.get(r.employeeId);
+            if (arr) arr.push(r);
+            else regsByEmp.set(r.employeeId, [r]);
+        }
+
+        const dailyByEmp = new Map<string, DailyChecklist[]>();
+        for (const d of dailyChecklists) {
+            const arr = dailyByEmp.get(d.employeeId);
+            if (arr) arr.push(d);
+            else dailyByEmp.set(d.employeeId, [d]);
+        }
+
+        const monthlyByEmp = new Map<string, MonthlyChecklist>();
+        for (const m of monthlyChecklists) {
+            if (m.month === monthStr) {
+                monthlyByEmp.set(m.employeeId, m);
+            }
+        }
+
         return list.map(emp => {
-            // Merge self-salary data if current user to fix NaN issues
-            const enrichedEmp = (currentUser && emp.id === currentUser.id)
+            const enrichedEmp = (currentUser && emp.id === currentUser.id && (!emp.baseSalary || emp.baseSalary <= 0))
                 ? { ...emp, baseSalary: currentUser.baseSalary }
                 : emp;
 
-            const empShifts = shifts.filter(s => s.employeeId === enrichedEmp.id && !s.isDeleted);
-            const empKpis = kpiRecords.filter(k => k.employeeId === enrichedEmp.id);
-            const empSales = promotionSales.filter(s => s.employeeId === enrichedEmp.id);
-            const empRegs = registrationKpis.filter(r => r.employeeId === enrichedEmp.id);
+            const empShifts = shiftsByEmp.get(enrichedEmp.id) || [];
+            const empKpis = kpisByEmp.get(enrichedEmp.id) || [];
+            const empSales = salesByEmp.get(enrichedEmp.id) || [];
+            const empRegs = regsByEmp.get(enrichedEmp.id) || [];
+            const empDailyChecklists = dailyByEmp.get(enrichedEmp.id) || [];
+            const empChecklist = monthlyByEmp.get(enrichedEmp.id) || null;
 
-            const dismissalDate = enrichedEmp.dismissalDate;
-
-            let rawHours = 0;
-            let basePay = 0;
-            let coeffBonus = 0;
-            let dayOffHours = 0;
-            let dayOffPayTotal = 0;
-            let closingBonuses = 0;
-            let actingLeadBonus = 0;
-            let traineeBonus = 0;
-            empShifts.forEach(s => {
-                // Safety check: skip shifts on or after dismissal date
-                if (dismissalDate && s.date >= dismissalDate) return;
-
-                const coeff = s.coefficient || 1.0;
-                const hourlyBase = enrichedEmp.baseSalary / monthNorm;
-                if (s.type === 'ARCHIVE_WORK') {
-                    dayOffHours += s.hours;
-                    const dayOffRate = 3500 / 11;
-                    dayOffPayTotal += dayOffRate * s.hours;
-                } else if (s.type === 'REGULAR') {
-                    rawHours += s.hours;
-                    basePay += hourlyBase * s.hours;
-                    coeffBonus += hourlyBase * s.hours * (coeff - 1.0);
-                }
-
-                if (s.cabinetClosed) closingBonuses += 250;
-                if (s.centerClosed) closingBonuses += 500;
-                if (s.isActingLead) actingLeadBonus += 250;
-                if (s.isTrainee) traineeBonus += 500;
+            const calc = calculateEmployeePayroll({
+                employee: enrichedEmp,
+                monthStr,
+                periodEnd,
+                monthNorm,
+                shifts: empShifts,
+                kpiRecords: empKpis,
+                promotionSales: empSales.map(s => ({ price: s.price ?? 0, bonus: s.bonus })),
+                registrationKpis: empRegs,
+                monthlyChecklist: empChecklist,
+                dailyChecklists: empDailyChecklists,
             });
 
-            // Combine legacy sales bonus with new promotional sales
-            const salesBonus = Math.round(empKpis.reduce((sum, k) => sum + k.salesBonus, 0) +
-                empSales.reduce((sum, s) => sum + s.bonus, 0));
-
-            const baseSalary = enrichedEmp.baseSalary || 0;
-            const seniority = calculateSeniorityBonus(enrichedEmp, baseSalary, periodEnd);
-            const seniorityMonths = seniority.months;
-            const seniorityBonus = seniority.bonus;
-
-            // Get checklist from daily audits
-            const empDailyChecklists = dailyChecklists.filter(c => c.employeeId === enrichedEmp.id);
-            const avgDailyChecklist = empDailyChecklists.length > 0
-                ? empDailyChecklists.reduce((sum, c) => sum + c.totalScore, 0) / empDailyChecklists.length
-                : 0;
-
-            const monthStr = format(currentMonth, 'yyyy-MM');
-            const empChecklist = monthlyChecklists.find(c => c.employeeId === enrichedEmp.id && c.month === monthStr);
-            // Use daily average for calculation, ownChecklist is monthly constant (legacy if needed)
-            const ownChecklist = empChecklist ? empChecklist.percentage : 0;
-            const sickLeaveOpening = empChecklist ? (empChecklist.sickLeaveOpening || 0) : 0;
-            const sickLeaveClosing = empChecklist ? (empChecklist.sickLeaveClosing || 0) : 0;
-            const additionalEntryCount = empChecklist ? (empChecklist.additionalEntryCount || 0) : 0;
-            const cardCreation = empChecklist ? (empChecklist.cardCreation || 0) : 0;
-            const sickLeaveBonus = (sickLeaveOpening * 130) + (sickLeaveClosing * 80);
-            const additionalEntryBonus = additionalEntryCount * 50;
-            const cardBonus = cardCreation * 60;
-
-            const calcChecklist = empDailyChecklists.length > 0 ? avgDailyChecklist : ownChecklist;
-            const checklistBreakdown = "";
-
-            let checklistBonus = 0;
-            if (calcChecklist >= 90) checklistBonus = 5000;
-            else if (calcChecklist >= 76) checklistBonus = 2500;
-
-            // New quality calculation logic
-            const getIndividualQuality = (eId: string) => {
-                const empKpis = kpiRecords.filter(k => k.employeeId === eId);
-                const empRegs = registrationKpis.filter(r => r.employeeId === eId);
-                const regCount = empRegs.length;
-
-                if (regCount > 0) {
-                    const totalObtained = empRegs.reduce((sum, r) => sum + r.totalScore, 0);
-                    const totalMax = empRegs.reduce((sum, r) => sum + (r.maxScore || (r.count * 3) || 1), 0);
-                    return totalMax > 0 ? (totalObtained / totalMax) * 100 : 100;
-                }
-                const legacyQuality = empKpis.length > 0
-                    ? empKpis.reduce((sum, k) => sum + k.qualityScore, 0) / empKpis.length
-                    : 100;
-                return legacyQuality;
-            };
-
-            const ownQuality = getIndividualQuality(enrichedEmp.id);
-            const finalQuality = ownQuality;
-            const qualityBreakdown = "";
-
-            let qualityBonus = 0;
-            if (finalQuality >= 95) qualityBonus = 5000;
-            else if (finalQuality >= 85) qualityBonus = 2500;
-
-            if (monthStr >= '2026-05') {
-                const coeff = Math.min(1.0, Math.round((rawHours / monthNorm) * 100) / 100);
-                checklistBonus = Math.round(checklistBonus * coeff);
-                qualityBonus = Math.round(qualityBonus * coeff);
-            }
-
-            const actualClosingBonuses = closingBonuses;
-            const totalPay = basePay + coeffBonus + dayOffPayTotal + actualClosingBonuses + salesBonus + qualityBonus + checklistBonus + seniorityBonus + sickLeaveBonus + additionalEntryBonus + cardBonus + traineeBonus + (includeActingLeadBonus ? actingLeadBonus : 0);
-
-            // Aggregate all audit logs
             const allLogs = [
                 ...(empShifts.flatMap(s => s.auditLogs || [])),
                 ...(empKpis.flatMap(k => k.auditLogs || [])),
@@ -385,47 +339,24 @@ export default function KpiPage({ initialMonth, initialData }: KpiClientProps) {
                 ...(empRegs.flatMap(r => r.auditLogs || []))
             ].sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
 
-            // Remove duplicates (by timestamp/changedBy/action)
-            const uniqueLogs = allLogs.filter((log, index, self) =>
-                index === self.findIndex((t) => (
-                    t.timestamp === log.timestamp && t.changedBy === log.changedBy && t.action === log.action
-                ))
-            );
+            const seenLogKeys = new Set<string>();
+            const uniqueLogs: AuditLog[] = [];
+            for (const log of allLogs) {
+                const key = `${log.timestamp}|${log.changedBy}|${log.action}`;
+                if (!seenLogKeys.has(key)) {
+                    seenLogKeys.add(key);
+                    uniqueLogs.push(log);
+                }
+            }
 
             return {
-                empId: emp.id,
-                name: emp.name,
-                role: enrichedEmp.role,
-                rawHours,
-                basePay,
-                coeffBonus,
-                dayOffHours,
-                dayOffPay: dayOffPayTotal,
-                closingBonuses: actualClosingBonuses,
-                actingLeadBonus,
-                traineeBonus,
-                salesBonus,
-                sickLeaveOpening,
-                sickLeaveClosing,
-                sickLeaveBonus,
-                additionalEntryCount,
-                additionalEntryBonus,
-                cardCreation,
-                cardBonus,
-                calcChecklist,
-                ownChecklist,
-                checklistBreakdown,
-                checklistBonus,
-                avgQuality: finalQuality,
-                qualityBreakdown,
-                qualityBonus,
-                seniorityMonths,
-                seniorityBonus,
-                totalPay,
-                auditLogs: uniqueLogs
+                ...calc,
+                checklistBreakdown: '',
+                qualityBreakdown: '',
+                auditLogs: uniqueLogs,
             };
         });
-    }, [employees, shifts, kpiRecords, promotionSales, registrationKpis, monthlyChecklists, dailyChecklists, monthNorm, currentUser, isUserLoading, currentMonth, includeActingLeadBonus]);
+    }, [employees, shifts, kpiRecords, promotionSales, registrationKpis, monthlyChecklists, dailyChecklists, monthNorm, currentUser, isUserLoading, currentMonth]);
 
     const isPayrollLoading = isUserLoading || isDataLoading;
     const visiblePayrollData = payrollData.filter(calc =>
@@ -511,9 +442,8 @@ export default function KpiPage({ initialMonth, initialData }: KpiClientProps) {
                             <th className="sticky top-0 z-20 bg-zinc-50 px-4 py-3 font-bold text-zinc-500 uppercase tracking-wider text-[10px] text-right whitespace-nowrap min-w-[100px]" style={{ boxShadow: 'inset 0 -2px 0 #e4e4e7' }}>Выслуга</th>
                             <th className="sticky top-0 z-20 bg-zinc-50 px-4 py-3 font-bold text-zinc-500 uppercase tracking-wider text-[10px] text-right whitespace-nowrap min-w-[100px]" style={{ boxShadow: 'inset 0 -2px 0 #e4e4e7' }}>
                                 <Tooltip content={(() => {
-                                    const visible = payrollData.filter(c => c.rawHours > 0 || c.dayOffHours > 0 || c.totalPay > 0 || c.seniorityBonus > 0);
-                                    if (visible.length === 0) return 'Нет данных';
-                                    const avg = visible.reduce((sum, c) => sum + c.calcChecklist, 0) / visible.length;
+                                    if (visiblePayrollData.length === 0) return 'Нет данных';
+                                    const avg = visiblePayrollData.reduce((sum, c) => sum + c.calcChecklist, 0) / visiblePayrollData.length;
                                     return `Общий чеклист: ${avg.toFixed(1)}%`;
                                 })()}>Чеклист</Tooltip>
                             </th>
@@ -569,7 +499,7 @@ export default function KpiPage({ initialMonth, initialData }: KpiClientProps) {
                                                 ) : (
                                                     <span className="text-[10px] font-black">{getInitials(calc.name)}</span>
                                                 )}
-                                                {!isColumnCollapsed && calc.auditLogs && calc.auditLogs.length > 0 && <InfoTooltip logs={calc.auditLogs} />}
+                                                {!isColumnCollapsed && calc.auditLogs && calc.auditLogs.length > 0 && <InfoTooltip logs={calc.auditLogs} currentUser={currentUser} />}
                                             </div>
                                         </td>
                                         <td className="px-4 py-3 text-right text-zinc-600 font-semibold">{calc.rawHours.toFixed(1)}</td>
@@ -789,82 +719,6 @@ export default function KpiPage({ initialMonth, initialData }: KpiClientProps) {
                     </tbody>
                 </table>
             </div>
-
-            {
-                showModal && (
-                    <div className="fixed inset-0 bg-black/40 backdrop-blur-sm flex items-center justify-center z-50 p-4 animate-in fade-in">
-                        <div className="bg-white p-6 rounded-2xl shadow-2xl w-full max-w-md animate-in zoom-in-95">
-                            <div className="flex justify-between items-center mb-6">
-                                <h2 className="text-xl font-bold flex items-center gap-2">
-                                    <CheckCircle className="w-5 h-5 text-green-600" />
-                                    Ввод KPI
-                                </h2>
-                                <button type="button" onClick={() => setShowModal(false)} className="p-2 hover:bg-zinc-100 rounded-full" aria-label="Закрыть окно ввода KPI">
-                                    <X className="w-5 h-5 text-zinc-500" />
-                                </button>
-                            </div>
-
-                            <p className="text-sm text-zinc-500 mb-4">
-                                Сотрудник: <span className="font-medium text-zinc-900">{employees.find(e => e.id === selectedEmployeeId)?.name}</span>
-                            </p>
-
-                            <form className="space-y-6">
-                                <div>
-                                    <label className="block text-sm font-medium mb-1">Дата</label>
-                                    <input
-                                        type="date"
-                                        value={selectedKpiDate}
-                                        onChange={e => setSelectedKpiDate(e.target.value)}
-                                        className="w-full px-3 py-2 border rounded-lg"
-                                    />
-                                </div>
-
-                                <div className="grid grid-cols-2 gap-4">
-                                    <div>
-                                        <label className="block text-sm font-medium mb-1">Качество (%)</label>
-                                        <input
-                                            type="number"
-                                            value={formData.qualityScore}
-                                            onChange={e => setFormData({ ...formData, qualityScore: e.target.value })}
-                                            className="w-full px-3 py-2 border rounded-lg"
-                                            max="100" min="0"
-                                        />
-                                    </div>
-                                    <div>
-                                        <label className="block text-sm font-medium mb-1">Ошибки</label>
-                                        <input
-                                            type="number"
-                                            value={formData.errorsCount}
-                                            onChange={e => setFormData({ ...formData, errorsCount: e.target.value })}
-                                            className="w-full px-3 py-2 border rounded-lg"
-                                        />
-                                    </div>
-                                </div>
-
-                                <div>
-                                    <label className="block text-sm font-medium mb-1">Бонус за продажи (₽)</label>
-                                    <input
-                                        type="number"
-                                        value={formData.salesBonus}
-                                        onChange={e => setFormData({ ...formData, salesBonus: e.target.value })}
-                                        className="w-full px-3 py-2 border rounded-lg"
-                                    />
-                                </div>
-
-                                <div className="p-3 bg-zinc-50 rounded-lg border border-zinc-200">
-                                    <p className="text-xs text-zinc-500 text-center">
-                                        Показатель чеклиста вносится вручную в таблице KPI и зарплаты.
-                                    </p>
-                                </div>
-
-                                <button type="submit" className="w-full bg-blue-600 text-white py-2 rounded-lg hover:bg-blue-700 font-medium">
-                                    Сохранить
-                                </button>
-                            </form>
-                        </div>
-                    </div>
-                )
-            }
         </div >
     );
 }

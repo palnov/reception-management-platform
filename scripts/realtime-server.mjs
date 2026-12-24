@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { timingSafeEqual } from 'node:crypto';
 import 'dotenv/config';
 import { jwtVerify } from 'jose';
 import { WebSocketServer } from 'ws';
@@ -42,22 +43,34 @@ function writeJson(response, status, body) {
   response.end(JSON.stringify(body));
 }
 
+function secretsEqual(provided, expected) {
+  if (typeof provided !== 'string' || !expected) return false;
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
 function readBody(request) {
   return new Promise((resolve, reject) => {
-    let body = '';
+    const chunks = [];
+    let totalBytes = 0;
     let tooLarge = false;
 
     request.on('data', (chunk) => {
       if (tooLarge) return;
-      body += chunk;
-      if (body.length > 4096) {
+      totalBytes += chunk.length;
+      if (totalBytes > 4096) {
         tooLarge = true;
+        request.destroy();
         reject(new Error('Payload too large'));
+        return;
       }
+      chunks.push(chunk);
     });
     request.on('end', () => {
       if (!tooLarge) {
         try {
+          const body = Buffer.concat(chunks).toString('utf8');
           resolve(JSON.parse(body || '{}'));
         } catch (error) {
           reject(error);
@@ -89,7 +102,7 @@ const server = createServer(async (request, response) => {
   }
 
   if (request.method === 'POST' && url.pathname === '/publish') {
-    if (!publishSecret || request.headers['x-realtime-secret'] !== publishSecret) {
+    if (!secretsEqual(request.headers['x-realtime-secret'], publishSecret)) {
       writeJson(response, 401, { error: 'Unauthorized' });
       return;
     }

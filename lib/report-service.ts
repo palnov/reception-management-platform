@@ -6,12 +6,31 @@ import JSZip from 'jszip';
 import type { Prisma } from '@prisma/client';
 import { shouldIncludeActingLeadBonus } from '@/lib/acting-lead-policy';
 import { buildDetailizationWorkbook } from '@/lib/report-detailization';
-import { calculateSeniorityBonus, getEmployeeRoleLabel } from '@/lib/employee-roles';
+import { getEmployeeRoleLabel } from '@/lib/employee-roles';
+import { calculateEmployeePayroll } from '@/lib/payroll';
 import { ARCHIVE_WORK_REPORT_LABEL } from './report-labels';
 
-type EmployeeWithSalaryHistory = Prisma.EmployeeGetPayload<{
-    include: { salaryHistory: true };
+type EmployeeWithHistory = Prisma.EmployeeGetPayload<{
+    include: { salaryHistory: true; roleHistory: true };
 }>;
+
+function groupByEmployeeId<T extends { employeeId: string }>(items: T[]): Map<string, T[]> {
+    const map = new Map<string, T[]>();
+    for (const item of items) {
+        const list = map.get(item.employeeId);
+        if (list) list.push(item);
+        else map.set(item.employeeId, [item]);
+    }
+    return map;
+}
+
+function resolveEmployeeForPeriod(emp: EmployeeWithHistory) {
+    return {
+        ...emp,
+        role: emp.roleHistory?.[0]?.role ?? emp.role,
+        baseSalary: emp.salaryHistory?.[0]?.baseSalary ?? emp.baseSalary,
+    };
+}
 
 export class ReportService {
     static async generateExcel(date: string, type: string, employeeId?: string) {
@@ -67,12 +86,25 @@ export class ReportService {
                     },
                     orderBy: { startDate: 'desc' },
                     take: 1
+                },
+                roleHistory: {
+                    where: {
+                        startDate: { lte: format(endDate, 'yyyy-MM-dd') },
+                        OR: [
+                            { endDate: null },
+                            { endDate: { gte: format(startDate, 'yyyy-MM-dd') } }
+                        ]
+                    },
+                    orderBy: { startDate: 'desc' },
+                    take: 1
                 }
             }
         });
 
+        const resolvedEmployees = (employees as EmployeeWithHistory[]).map(resolveEmployeeForPeriod);
+
         // If specific employeeId was provided, double check it's not a MANAGER
-        if (employeeId && employees.length > 0 && employees[0].role === 'MANAGER') {
+        if (employeeId && resolvedEmployees.length > 0 && resolvedEmployees[0].role === 'MANAGER') {
             return workbook; // Return empty or handle as "no report for manager"
         }
 
@@ -478,19 +510,29 @@ export class ReportService {
             const allShifts = await prisma.shift.findMany({
                 where: { date: dateFilter, isDeleted: false, ...(employeeId ? { employeeId } : {}) }
             });
-            const allSales = await prisma.promotionSale.findMany({ where: { date: dateFilter, employeeId: employeeId || undefined } });
-
-            // For registrations and KPI records, we need ALL of them to calculate team averages for Seniors
-            const allKpi = await prisma.kpiRecord.findMany({ where: { date: dateFilter } });
-            const allRegs = await prisma.registrationKpi.findMany({ where: { date: dateFilter } });
-
-            // Fetch monthly checklists
+            const allSales = await prisma.promotionSale.findMany({
+                where: { date: dateFilter, ...(employeeId ? { employeeId } : {}) }
+            });
+            const allKpi = await prisma.kpiRecord.findMany({
+                where: { date: dateFilter, ...(employeeId ? { employeeId } : {}) }
+            });
+            const allRegs = await prisma.registrationKpi.findMany({
+                where: { date: dateFilter, ...(employeeId ? { employeeId } : {}) }
+            });
             const allChecklists = await prisma.monthlyChecklist.findMany({
-                where: { month: monthStr }
+                where: { month: monthStr, ...(employeeId ? { employeeId } : {}) }
             });
             const allDailyChecklists = await prisma.dailyChecklist.findMany({
-                where: { date: dateFilter }
+                where: { date: dateFilter, ...(employeeId ? { employeeId } : {}) }
             });
+
+            // Pre-index records by employeeId for O(1) lookup
+            const shiftsByEmp = groupByEmployeeId(allShifts);
+            const salesByEmp = groupByEmployeeId(allSales);
+            const kpisByEmp = groupByEmployeeId(allKpi);
+            const regsByEmp = groupByEmployeeId(allRegs);
+            const dailyByEmp = groupByEmployeeId(allDailyChecklists);
+            const checklistByEmp = new Map(allChecklists.map(c => [c.employeeId, c]));
 
             // Pre-index shifts by employeeId|date for O(1) lookup
             const shiftMap = new Map<string, typeof allShifts[0]>();
@@ -503,96 +545,26 @@ export class ReportService {
             let accRowIdx = 5;
             let acc15RowIdx = 5;
 
-            for (const emp of employees as EmployeeWithSalaryHistory[]) {
+            for (const emp of resolvedEmployees) {
                 if (emp.role === 'MANAGER') continue;
 
-                const empShifts = allShifts.filter(s => s.employeeId === emp.id);
-                const empSales = allSales.filter(s => s.employeeId === emp.id);
-                const empLegacyKpi = allKpi.filter(k => k.employeeId === emp.id);
-
-                let hoursWorked = 0;
-                let shiftPay = 0;
-                let dayOffPayTotal = 0;
-                let closingBonuses = 0;
-                let actingLeadBonus = 0;
-                let traineeBonus = 0;
-                
-                // Use historical salary if available
-                const effectiveBaseSalary = emp.salaryHistory?.[0]?.baseSalary ?? emp.baseSalary;
-                const hourlyBase = effectiveBaseSalary / monthNorm;
-
-                empShifts.forEach(s => {
-                    if (s.type === 'REGULAR') {
-                        hoursWorked += s.hours;
-                        shiftPay += hourlyBase * s.hours * s.coefficient;
-                    } else if (s.type === 'ARCHIVE_WORK') {
-                        dayOffPayTotal += (3500 / 11) * s.hours;
-                    }
-                    if (s.cabinetClosed) closingBonuses += 250;
-                    if (s.centerClosed) closingBonuses += 500;
-                    if (s.isActingLead && includeActingLeadBonus) actingLeadBonus += 250;
-                    if (s.isTrainee) traineeBonus += 500;
+                const payroll = calculateEmployeePayroll({
+                    employee: emp,
+                    monthStr,
+                    periodEnd: endDate,
+                    monthNorm,
+                    shifts: shiftsByEmp.get(emp.id) || [],
+                    kpiRecords: kpisByEmp.get(emp.id) || [],
+                    promotionSales: salesByEmp.get(emp.id) || [],
+                    registrationKpis: regsByEmp.get(emp.id) || [],
+                    monthlyChecklist: checklistByEmp.get(emp.id) || null,
+                    dailyChecklists: dailyByEmp.get(emp.id) || [],
                 });
 
-                const salesBonus = empLegacyKpi.reduce((sum, k) => sum + k.salesBonus, 0) +
-                    empSales.reduce((sum, s) => sum + s.bonus, 0);
-
-                // New quality calculation logic for report service
-                const getIndividualQuality = (e: EmployeeWithSalaryHistory) => {
-                    const empRegs = allRegs.filter(r => r.employeeId === e.id);
-                    const empLegacyKpi = allKpi.filter(k => k.employeeId === e.id);
-
-                    if (empRegs.length > 0) {
-                        const totalScore = empRegs.reduce((sum, r) => sum + r.totalScore, 0);
-                        const totalMax = empRegs.reduce((sum, r) => sum + (r.maxScore || (r.count * 3) || 1), 0);
-                        return totalMax > 0 ? (totalScore / totalMax) : 1;
-                    } else if (empLegacyKpi.length > 0) {
-                        return (empLegacyKpi.reduce((sum, k) => sum + k.qualityScore, 0) / empLegacyKpi.length) / 100;
-                    } else {
-                        return 1; // Default 100%
-                    }
-                };
-
-                const ownQuality = getIndividualQuality(emp);
-                const finalQuality = ownQuality;
-
-                // Restore missing checklist/manual bonus variables
-                const empChecklist = allChecklists.find(c => c.employeeId === emp.id);
-                const empDailyChecklists = allDailyChecklists.filter(c => c.employeeId === emp.id);
-                const avgDailyChecklist = empDailyChecklists.length > 0
-                    ? (empDailyChecklists.reduce((sum, c) => sum + c.totalScore, 0) / empDailyChecklists.length) / 100
-                    : 0;
-                const ownChecklist = empChecklist ? empChecklist.percentage / 100 : 0;
-                const sickLeaveOpening = empChecklist ? (empChecklist.sickLeaveOpening || 0) : 0;
-                const sickLeaveClosing = empChecklist ? (empChecklist.sickLeaveClosing || 0) : 0;
-                const additionalEntryCount = empChecklist ? (empChecklist.additionalEntryCount || 0) : 0;
-                const cardCreation = empChecklist ? (empChecklist.cardCreation || 0) : 0;
-                const calcChecklist = empDailyChecklists.length > 0 ? avgDailyChecklist : ownChecklist;
-
-                const sickLeaveBonus = (sickLeaveOpening * 130) + (sickLeaveClosing * 80);
-                const additionalEntryBonus = additionalEntryCount * 50;
-                const cardBonus = cardCreation * 60;
-
-                let kpiBonus = 0;
-                if (finalQuality >= 0.95) kpiBonus = 5000;
-                else if (finalQuality >= 0.85) kpiBonus = 2500;
-
-                let checklistBonus = 0;
-                if (calcChecklist >= 0.90) checklistBonus = 5000;
-                else if (calcChecklist >= 0.76) checklistBonus = 2500;
-
-                if (monthStr >= '2026-05') {
-                    const coeff = Math.min(1.0, Math.round((hoursWorked / monthNorm) * 100) / 100);
-                    checklistBonus = Math.round(checklistBonus * coeff);
-                    kpiBonus = Math.round(kpiBonus * coeff);
-                }
-
-                const seniority = calculateSeniorityBonus(emp, effectiveBaseSalary, endDate);
-                const seniorityBonus = seniority.bonus;
-
-                const baseShiftPay = Math.round(hourlyBase * hoursWorked);
-                const bonuses = Math.round(dayOffPayTotal + closingBonuses + actingLeadBonus + traineeBonus + salesBonus + kpiBonus + checklistBonus + seniorityBonus + sickLeaveBonus + additionalEntryBonus + cardBonus);
-                const total = Math.round(shiftPay + bonuses);
+                const effectiveBaseSalary = payroll.baseSalary;
+                const hoursWorked = payroll.rawHours;
+                const baseShiftPay = Math.round(payroll.basePay);
+                const total = payroll.totalAccrued;
                 const totalBonuses = total - baseShiftPay;
 
                 if (salarySheet) {
@@ -600,21 +572,21 @@ export class ReportService {
                         name: emp.name,
                         base: effectiveBaseSalary,
                         hours: hoursWorked,
-                        shiftPay: Math.round(shiftPay),
-                        dayOffPay: Math.round(dayOffPayTotal),
-                        closing: closingBonuses,
-                        actingLead: actingLeadBonus,
-                        trainee: traineeBonus,
-                        sales: salesBonus,
-                        sick_leave_open: sickLeaveOpening,
-                        sick_leave_close: sickLeaveClosing,
-                        additional_entry: additionalEntryCount,
-                        cards: cardCreation,
-                        seniority: seniorityBonus,
-                        checklist_pct: calcChecklist,
-                        checklist_rub: checklistBonus,
-                        quality: finalQuality,
-                        kpi: kpiBonus,
+                        shiftPay: Math.round(payroll.shiftPay),
+                        dayOffPay: Math.round(payroll.dayOffPay),
+                        closing: payroll.closingBonuses,
+                        actingLead: payroll.appliedActingLeadBonus,
+                        trainee: payroll.traineeBonus,
+                        sales: payroll.salesBonus,
+                        sick_leave_open: payroll.sickLeaveOpening,
+                        sick_leave_close: payroll.sickLeaveClosing,
+                        additional_entry: payroll.additionalEntryCount,
+                        cards: payroll.cardCreation,
+                        seniority: payroll.seniorityBonus,
+                        checklist_pct: payroll.calcChecklist / 100,
+                        checklist_rub: payroll.checklistBonus,
+                        quality: payroll.avgQuality / 100,
+                        kpi: payroll.qualityBonus,
                         total: total
                     });
                     row.eachCell((cell) => { cell.border = borderStyle; });
@@ -737,27 +709,53 @@ export class ReportService {
                     },
                     orderBy: { startDate: 'desc' },
                     take: 1
+                },
+                roleHistory: {
+                    where: {
+                        startDate: { lte: format(endDate, 'yyyy-MM-dd') },
+                        OR: [{ endDate: null }, { endDate: { gte: format(startDate, 'yyyy-MM-dd') } }]
+                    },
+                    orderBy: { startDate: 'desc' },
+                    take: 1
                 }
             }
         });
 
         if (!employee) throw new Error('Employee not found');
 
+        const resolvedEmployee = resolveEmployeeForPeriod(employee as EmployeeWithHistory);
+
         const normRecord = await prisma.monthlyNorm.findUnique({ where: { month: monthStr } });
         const monthNorm = normRecord?.hours || 176;
 
         const dateFilter = { gte: format(startDate, 'yyyy-MM-dd'), lte: format(endDate, 'yyyy-MM-dd') };
-        const shifts = await prisma.shift.findMany({ where: { employeeId, date: dateFilter, isDeleted: false } });
-        const sales = await prisma.promotionSale.findMany({ where: { employeeId, date: dateFilter } });
-        const regs = await prisma.registrationKpi.findMany({ where: { employeeId, date: dateFilter } });
-        const dailyChecklists = await prisma.dailyChecklist.findMany({ where: { employeeId, date: dateFilter } });
-        const monthlyChecklist = await prisma.monthlyChecklist.findUnique({ 
-            where: { 
-                month_employeeId: {
-                    month: monthStr, 
-                    employeeId 
-                } 
-            } 
+        const [shifts, kpiRecords, sales, regs, dailyChecklists, monthlyChecklist] = await Promise.all([
+            prisma.shift.findMany({ where: { employeeId, date: dateFilter, isDeleted: false } }),
+            prisma.kpiRecord ? prisma.kpiRecord.findMany({ where: { employeeId, date: dateFilter } }) : Promise.resolve([]),
+            prisma.promotionSale.findMany({ where: { employeeId, date: dateFilter } }),
+            prisma.registrationKpi.findMany({ where: { employeeId, date: dateFilter } }),
+            prisma.dailyChecklist.findMany({ where: { employeeId, date: dateFilter } }),
+            prisma.monthlyChecklist.findUnique({
+                where: {
+                    month_employeeId: {
+                        month: monthStr,
+                        employeeId
+                    }
+                }
+            }),
+        ]);
+
+        const payroll = calculateEmployeePayroll({
+            employee: resolvedEmployee,
+            monthStr,
+            periodEnd: endDate,
+            monthNorm,
+            shifts,
+            kpiRecords,
+            promotionSales: sales,
+            registrationKpis: regs,
+            monthlyChecklist,
+            dailyChecklists,
         });
 
         const worksheet = workbook.addWorksheet('Расчетный лист');
@@ -806,93 +804,31 @@ export class ReportService {
         worksheet.mergeCells('A3:B3');
         sc('A3', 'ФИО:', fontA9b, { ...leftTop, vertical: 'middle' });
         worksheet.mergeCells('C3:H3');
-        sc('C3', employee.name, fontA9b, { ...leftTopWrap, vertical: 'middle' });
-
-        // === Calculations ===
-        const effectiveBaseSalary = (employee as EmployeeWithSalaryHistory).salaryHistory?.[0]?.baseSalary ?? employee.baseSalary;
-        const hourlyBase = effectiveBaseSalary / monthNorm;
-
-        let daysWorked = 0;
-        let shiftPay = 0;
-        let intensityTotal = 0;
-        let closingBonuses = 0;
-        let closingDays = 0;
-        let traineeBonus = 0;
-        let archiveBonus = 0;
-        let archiveHours = 0;
-        let hoursWorked = 0;
-
-        shifts.forEach(s => {
-            if (s.type === 'REGULAR') {
-                daysWorked++;
-                hoursWorked += s.hours;
-                shiftPay += hourlyBase * s.hours;
-                intensityTotal += hourlyBase * s.hours * (s.coefficient - 1);
-            } else if (s.type === 'ARCHIVE_WORK') {
-                archiveHours += s.hours;
-                archiveBonus += (3500 / 11) * s.hours;
-            }
-            if (s.cabinetClosed || s.centerClosed) closingDays++;
-            if (s.cabinetClosed) closingBonuses += 250;
-            if (s.centerClosed) closingBonuses += 500;
-            if (s.isTrainee) traineeBonus += 500;
-        });
-
-        const salesBonus = sales.reduce((sum, s) => sum + s.bonus, 0);
-        const salesTotal = sales.reduce((sum, s) => sum + s.price, 0);
-        const cardCreationBonus = (monthlyChecklist?.cardCreation || 0) * 60;
-        const sickOpening = monthlyChecklist?.sickLeaveOpening || 0;
-        const sickClosing = monthlyChecklist?.sickLeaveClosing || 0;
-        const elnBonus = sickOpening * 130 + sickClosing * 80;
-        const avgDailyChecklist = dailyChecklists.length > 0
-            ? dailyChecklists.reduce((sum, c) => sum + c.totalScore, 0) / dailyChecklists.length
-            : 0;
-        const manualChecklist = monthlyChecklist?.percentage || 0;
-        const avgChecklist = dailyChecklists.length > 0 ? avgDailyChecklist : manualChecklist;
-        let checklistBonus = 0;
-        if (avgChecklist >= 90) checklistBonus = 5000;
-        else if (avgChecklist >= 76) checklistBonus = 2500;
-        const avgQuality = regs.length > 0 ? (regs.reduce((sum, r) => sum + r.totalScore, 0) / regs.reduce((sum, r) => sum + (r.count * 3 || 1), 0)) * 100 : 100;
-        let qualityBonus = 0;
-        if (avgQuality >= 95) qualityBonus = 5000;
-        else if (avgQuality >= 85) qualityBonus = 2500;
-
-        if (monthStr >= '2026-05') {
-            const coeff = Math.min(1.0, Math.round((hoursWorked / monthNorm) * 100) / 100);
-            checklistBonus = Math.round(checklistBonus * coeff);
-            qualityBonus = Math.round(qualityBonus * coeff);
-        }
-        const seniority = calculateSeniorityBonus(employee, effectiveBaseSalary, endDate);
-        const seniorityPct = seniority.percent;
-        const seniorityBonus = seniority.bonus;
-
-        const totalAccrued = Math.round(shiftPay + intensityTotal + checklistBonus + qualityBonus + salesBonus + closingBonuses + archiveBonus + elnBonus + traineeBonus + cardCreationBonus + seniorityBonus);
-        const tax = Math.round(totalAccrued * 0.13);
-        const toPay = totalAccrued - tax;
+        sc('C3', resolvedEmployee.name, fontA9b, { ...leftTopWrap, vertical: 'middle' });
 
         worksheet.mergeCells('I3:J3');
         sc('I3', 'К выплате:', fontA9b, centerMid);
         worksheet.mergeCells('K3:L3');
-        sc('K3', toPay, fontA9b, rightMid);
+        sc('K3', payroll.totalAccrued, fontA9b, rightMid);
 
         // === ROW 4: Position ===
         worksheet.getRow(4).height = 24;
         sc('A4', 'Должность:', fontA8, { vertical: 'top' } as Partial<ExcelJS.Alignment>);
         worksheet.mergeCells('E4:L4');
-        sc('E4', employee.role === 'ADMIN' ? 'Администратор регистратуры' : getEmployeeRoleLabel(employee.role), fontA8, { vertical: 'top', wrapText: true } as Partial<ExcelJS.Alignment>);
+        sc('E4', resolvedEmployee.role === 'ADMIN' ? 'Администратор регистратуры' : getEmployeeRoleLabel(resolvedEmployee.role), fontA8, { vertical: 'top', wrapText: true } as Partial<ExcelJS.Alignment>);
 
         // === ROW 5: Department ===
         worksheet.getRow(5).height = 24;
         sc('A5', 'Подразделение:', fontA8, { vertical: 'top' } as Partial<ExcelJS.Alignment>);
         worksheet.mergeCells('E5:L5');
-        sc('E5', employee.branch || 'Информационно-аналитический отдел поликлиники', fontA8, { vertical: 'top', wrapText: true } as Partial<ExcelJS.Alignment>);
+        sc('E5', resolvedEmployee.branch || 'Информационно-аналитический отдел поликлиники', fontA8, { vertical: 'top', wrapText: true } as Partial<ExcelJS.Alignment>);
 
         // === ROW 6: Salary ===
         worksheet.getRow(6).height = 15.75;
         worksheet.mergeCells('A6:D6');
         sc('A6', 'Оклад', fontA8, leftTop);
         worksheet.mergeCells('E6:G6');
-        sc('E6', effectiveBaseSalary, fontA8, { ...leftTop, wrapText: true } as Partial<ExcelJS.Alignment>);
+        sc('E6', payroll.baseSalary, fontA8, { ...leftTop, wrapText: true } as Partial<ExcelJS.Alignment>);
 
         // === ROW 7: Section label ===
         worksheet.getRow(7).height = 15.75;
@@ -923,28 +859,29 @@ export class ReportService {
             sc(`K${rowNum}`, accrued, fontA8, centerMid, true);
         };
 
-        addSec1Row(10, 'Оклад по дням', `${daysWorked} дней`, Math.round(shiftPay));
-        addSec1Row(11, 'Доплата за интенсивность работы', `${daysWorked} дней`, Math.round(intensityTotal));
-        addSec1Row(12, 'Чек-лист', `Выполение ${avgChecklist.toFixed(0)}%`, checklistBonus);
-        addSec1Row(13, 'Качество оформления карт', `Выполнение ${avgQuality.toFixed(0)}%`, qualityBonus);
-        addSec1Row(14, '% от продаж', `${salesTotal}`, salesBonus);
-        addSec1Row(15, 'Открытие/закрытие центра', `${closingDays} дней`, closingBonuses);
-        addSec1Row(16, ARCHIVE_WORK_REPORT_LABEL, `${archiveHours} часов`, Math.round(archiveBonus));
-        addSec1Row(17, 'Оформление ЭЛН', `${sickOpening} открытия, ${sickClosing} закрытий`, elnBonus);
-        addSec1Row(18, 'Доплата за обучение стажёра', `${shifts.filter(s => s.isTrainee).length} дня`, traineeBonus);
-        addSec1Row(19, 'Доплата за создание новых карт пациентов', `${monthlyChecklist?.cardCreation || 0} штуки`, cardCreationBonus);
-        addSec1Row(20, 'Доплата за стаж работы', `${seniorityPct}% от оклада`, seniorityBonus);
+        addSec1Row(10, 'Оклад по дням', `${payroll.daysWorked} дней`, Math.round(payroll.basePay));
+        addSec1Row(11, 'Доплата за интенсивность работы', `${payroll.daysWorked} дней`, Math.round(payroll.coeffBonus));
+        addSec1Row(12, 'Чек-лист', `Выполнение ${payroll.calcChecklist.toFixed(0)}%`, payroll.checklistBonus);
+        addSec1Row(13, 'Качество оформления карт', `Выполнение ${payroll.avgQuality.toFixed(0)}%`, payroll.qualityBonus);
+        addSec1Row(14, '% от продаж', `${payroll.salesTotal}`, payroll.salesBonus);
+        addSec1Row(15, 'Открытие/закрытие центра', `${payroll.closingDays} дней`, payroll.closingBonuses);
+        addSec1Row(16, ARCHIVE_WORK_REPORT_LABEL, `${payroll.dayOffHours} часов`, Math.round(payroll.dayOffPay));
+        addSec1Row(17, 'Оформление ЭЛН', `${payroll.sickLeaveOpening} открытия, ${payroll.sickLeaveClosing} закрытий`, payroll.sickLeaveBonus);
+        addSec1Row(18, 'Доплата за обучение стажёра', `${payroll.traineeDays} дня`, payroll.traineeBonus);
+        addSec1Row(19, 'Доплата за создание новых карт пациентов', `${payroll.cardCreation} штуки`, payroll.cardBonus);
+        addSec1Row(20, 'Доплата за стаж работы', `${payroll.seniorityPercent}% от оклада`, payroll.seniorityBonus);
+        addSec1Row(21, 'Дозапись', `${payroll.additionalEntryCount} шт.`, payroll.additionalEntryBonus);
 
-        // Row 21: Totals
-        worksheet.getRow(21).height = 15;
-        worksheet.mergeCells('A21:G21');
-        worksheet.mergeCells('H21:J21');
-        worksheet.mergeCells('K21:L21');
-        sc('A21', 'Всего начислено', fontA10b, { horizontal: 'left' } as Partial<ExcelJS.Alignment>, true);
-        sc('H21', format(startDate, 'yyyy-MM-dd'), fontA10b, rightTop, true);
-        sc('K21', totalAccrued, fontA10b, rightTop, true);
+        // Row 22: Totals
+        worksheet.getRow(22).height = 15;
+        worksheet.mergeCells('A22:G22');
+        worksheet.mergeCells('H22:J22');
+        worksheet.mergeCells('K22:L22');
+        sc('A22', 'Всего начислено', fontA10b, { horizontal: 'left' } as Partial<ExcelJS.Alignment>, true);
+        sc('H22', format(startDate, 'yyyy-MM-dd'), fontA10b, rightTop, true);
+        sc('K22', payroll.totalAccrued, fontA10b, rightTop, true);
 
-        for (const [row, label] of [[23, 'Утверждено (руководитель службы заботы)'], [24, 'Сотрудник']] as const) {
+        for (const [row, label] of [[24, 'Утверждено (руководитель службы заботы)'], [25, 'Сотрудник']] as const) {
             worksheet.getRow(row).height = 20;
             worksheet.mergeCells(row, 1, row, 8);
             sc('A' + row, label, fontA9, { ...leftTopWrap, vertical: 'middle' });
@@ -972,125 +909,81 @@ export class ReportService {
                     },
                     orderBy: { startDate: 'desc' },
                     take: 1
+                },
+                roleHistory: {
+                    where: {
+                        startDate: { lte: format(endDate, 'yyyy-MM-dd') },
+                        OR: [{ endDate: null }, { endDate: { gte: format(startDate, 'yyyy-MM-dd') } }]
+                    },
+                    orderBy: { startDate: 'desc' },
+                    take: 1
                 }
             }
         });
 
         if (!employee) throw new Error('Employee not found');
-        if (employee.role === 'MANAGER') throw new Error('Managers do not have detailization reports');
+        const resolvedEmployee = resolveEmployeeForPeriod(employee as EmployeeWithHistory);
+        if (resolvedEmployee.role === 'MANAGER') throw new Error('Managers do not have detailization reports');
 
         const normRecord = await prisma.monthlyNorm.findUnique({ where: { month: monthStr } });
         const monthNorm = normRecord?.hours || 176;
-        const effectiveBaseSalary = (employee as EmployeeWithSalaryHistory).salaryHistory?.[0]?.baseSalary ?? employee.baseSalary;
-        const hourlyBase = effectiveBaseSalary / monthNorm;
 
         const dateFilter = { gte: format(startDate, 'yyyy-MM-dd'), lte: format(endDate, 'yyyy-MM-dd') };
-        const shifts = await prisma.shift.findMany({ where: { employeeId, date: dateFilter, isDeleted: false } });
-        const sales = await prisma.promotionSale.findMany({ where: { employeeId, date: dateFilter } });
-        const regs = await prisma.registrationKpi.findMany({ where: { employeeId, date: dateFilter } });
-        const dailyChecklists = await prisma.dailyChecklist.findMany({ where: { employeeId, date: dateFilter } });
-        const monthlyChecklist = await prisma.monthlyChecklist.findUnique({
-            where: {
-                month_employeeId: {
-                    month: monthStr,
-                    employeeId
+        const [shifts, kpiRecords, sales, regs, dailyChecklists, monthlyChecklist] = await Promise.all([
+            prisma.shift.findMany({ where: { employeeId, date: dateFilter, isDeleted: false } }),
+            prisma.kpiRecord ? prisma.kpiRecord.findMany({ where: { employeeId, date: dateFilter } }) : Promise.resolve([]),
+            prisma.promotionSale.findMany({ where: { employeeId, date: dateFilter } }),
+            prisma.registrationKpi.findMany({ where: { employeeId, date: dateFilter } }),
+            prisma.dailyChecklist.findMany({ where: { employeeId, date: dateFilter } }),
+            prisma.monthlyChecklist.findUnique({
+                where: {
+                    month_employeeId: {
+                        month: monthStr,
+                        employeeId
+                    }
                 }
-            }
+            }),
+        ]);
+
+        const payroll = calculateEmployeePayroll({
+            employee: resolvedEmployee,
+            monthStr,
+            periodEnd: endDate,
+            monthNorm,
+            shifts,
+            kpiRecords,
+            promotionSales: sales,
+            registrationKpis: regs,
+            monthlyChecklist,
+            dailyChecklists,
         });
-
-        let intensityDays = 0;
-        let intensityBonus = 0;
-        let closingDays = 0;
-        let closingBonus = 0;
-        let archiveHours = 0;
-        let archiveBonus = 0;
-        let traineeDays = 0;
-        let traineeBonus = 0;
-        let hoursWorked = 0;
-
-        shifts.forEach(s => {
-            if (s.type === 'REGULAR') {
-                intensityDays++;
-                hoursWorked += s.hours;
-                intensityBonus += hourlyBase * s.hours * Math.max(0, s.coefficient - 1);
-            } else if (s.type === 'ARCHIVE_WORK') {
-                archiveHours += s.hours;
-                archiveBonus += (3500 / 11) * s.hours;
-            }
-
-            if (s.cabinetClosed || s.centerClosed) closingDays++;
-            if (s.cabinetClosed) closingBonus += 250;
-            if (s.centerClosed) closingBonus += 500;
-            if (s.isTrainee) {
-                traineeDays++;
-                traineeBonus += 500;
-            }
-        });
-
-        const salesTotal = sales.reduce((sum, s) => sum + s.price, 0);
-        const salesBonus = sales.reduce((sum, s) => sum + s.bonus, 0);
-
-        const avgDailyChecklist = dailyChecklists.length > 0
-            ? dailyChecklists.reduce((sum, c) => sum + c.totalScore, 0) / dailyChecklists.length
-            : 0;
-        const manualChecklist = monthlyChecklist?.percentage || 0;
-        const checklistPercent = dailyChecklists.length > 0 ? avgDailyChecklist : manualChecklist;
-        let checklistBonus = 0;
-        if (checklistPercent >= 90) checklistBonus = 5000;
-        else if (checklistPercent >= 76) checklistBonus = 2500;
-
-        const qualityTotalScore = regs.reduce((sum, r) => sum + r.totalScore, 0);
-        const qualityMaxScore = regs.reduce((sum, r) => sum + (r.maxScore || (r.count * 3) || 0), 0);
-        const cardQualityPercent = qualityMaxScore > 0 ? (qualityTotalScore / qualityMaxScore) * 100 : 100;
-        let cardQualityBonus = 0;
-        if (cardQualityPercent >= 95) cardQualityBonus = 5000;
-        else if (cardQualityPercent >= 85) cardQualityBonus = 2500;
-
-        if (monthStr >= '2026-05') {
-            const coeff = Math.min(1.0, Math.round((hoursWorked / monthNorm) * 100) / 100);
-            checklistBonus = Math.round(checklistBonus * coeff);
-            cardQualityBonus = Math.round(cardQualityBonus * coeff);
-        }
-
-        const sickLeaveOpening = monthlyChecklist?.sickLeaveOpening || 0;
-        const sickLeaveClosing = monthlyChecklist?.sickLeaveClosing || 0;
-        const sickLeaveBonus = (sickLeaveOpening * 130) + (sickLeaveClosing * 80);
-        const additionalEntryCount = monthlyChecklist?.additionalEntryCount || 0;
-        const additionalEntryBonus = additionalEntryCount * 50;
-
-        const cardCreationCount = monthlyChecklist?.cardCreation || 0;
-        const cardCreationBonus = cardCreationCount * 60;
-
-        const seniority = calculateSeniorityBonus(employee, effectiveBaseSalary, endDate);
-        const seniorityPercent = seniority.percent;
-        const seniorityBonus = seniority.bonus;
 
         return await buildDetailizationWorkbook({
-            employeeName: employee.name,
+            employeeName: resolvedEmployee.name,
             reportDate: startDate,
-            intensityDays,
-            intensityBonus: Math.round(intensityBonus),
-            checklistPercent: Math.round(checklistPercent),
-            checklistBonus,
-            cardQualityPercent: Math.round(cardQualityPercent),
-            cardQualityBonus,
-            salesTotal: Math.round(salesTotal * 100) / 100,
-            salesBonus: Math.round(salesBonus * 100) / 100,
-            closingDays,
-            closingBonus,
-            archiveHours: Math.round(archiveHours * 100) / 100,
-            archiveBonus: Math.round(archiveBonus),
-            sickLeaveOpening,
-            sickLeaveClosing,
-            sickLeaveBonus,
-            additionalEntryCount,
-            additionalEntryBonus,
-            traineeDays,
-            traineeBonus,
-            cardCreationCount,
-            cardCreationBonus,
-            seniorityPercent,
-            seniorityBonus
+            intensityDays: payroll.daysWorked,
+            intensityBonus: Math.round(payroll.coeffBonus),
+            checklistPercent: Math.round(payroll.calcChecklist),
+            checklistBonus: payroll.checklistBonus,
+            cardQualityPercent: Math.round(payroll.avgQuality),
+            cardQualityBonus: payroll.qualityBonus,
+            salesTotal: Math.round(payroll.salesTotal * 100) / 100,
+            salesBonus: Math.round(payroll.salesBonusRaw * 100) / 100,
+            closingDays: payroll.closingDays,
+            closingBonus: payroll.closingBonuses,
+            archiveHours: Math.round(payroll.dayOffHours * 100) / 100,
+            archiveBonus: Math.round(payroll.dayOffPay),
+            sickLeaveOpening: payroll.sickLeaveOpening,
+            sickLeaveClosing: payroll.sickLeaveClosing,
+            sickLeaveBonus: payroll.sickLeaveBonus,
+            additionalEntryCount: payroll.additionalEntryCount,
+            additionalEntryBonus: payroll.additionalEntryBonus,
+            traineeDays: payroll.traineeDays,
+            traineeBonus: payroll.traineeBonus,
+            cardCreationCount: payroll.cardCreation,
+            cardCreationBonus: payroll.cardBonus,
+            seniorityPercent: payroll.seniorityPercent,
+            seniorityBonus: payroll.seniorityBonus
         });
     }
 

@@ -1,9 +1,10 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { isMonthClosed } from '@/lib/monthStatus';
-import { getSession } from '@/lib/auth';
-import { requireSession } from '@/lib/api-auth';
+import { requireManager, requireSession } from '@/lib/api-auth';
 import { publishScheduleChange } from '@/lib/realtime-publisher';
+
+const MONTH_KEY_REGEX = /^\d{4}-\d{2}$/;
 
 export async function GET(request: Request) {
     try {
@@ -29,28 +30,36 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-    const session = await getSession();
-    if (!session || session.employee?.role !== 'MANAGER') {
-        return NextResponse.json({ error: 'Access Denied' }, { status: 403 });
+    try {
+        const auth = await requireManager();
+        if (auth.response) return auth.response;
+
+        const body = await request.json();
+        const { month, hours } = body;
+
+        if (typeof month !== 'string' || !MONTH_KEY_REGEX.test(month) || hours === undefined) {
+            return NextResponse.json({ error: 'Valid month (YYYY-MM) and hours required' }, { status: 400 });
+        }
+
+        const parsedHours = Number(hours);
+        if (!Number.isFinite(parsedHours) || parsedHours <= 0) {
+            return NextResponse.json({ error: 'Hours must be a positive number' }, { status: 400 });
+        }
+
+        if (await isMonthClosed(month)) {
+            return NextResponse.json({ error: 'Month is closed for editing' }, { status: 403 });
+        }
+
+        const norm = await prisma.monthlyNorm.upsert({
+            where: { month },
+            update: { hours: parsedHours },
+            create: { month, hours: parsedHours }
+        });
+
+        await publishScheduleChange(month);
+        return NextResponse.json(norm);
+    } catch (error) {
+        console.error('API_NORMS_POST_ERROR:', error);
+        return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });
     }
-
-    const body = await request.json();
-    const { month, hours } = body;
-
-    if (!month || hours === undefined) {
-        return NextResponse.json({ error: 'Month and hours required' }, { status: 400 });
-    }
-
-    if (await isMonthClosed(month)) {
-        return NextResponse.json({ error: 'Month is closed for editing' }, { status: 403 });
-    }
-
-    const norm = await prisma.monthlyNorm.upsert({
-        where: { month },
-        update: { hours: parseFloat(hours) },
-        create: { month, hours: parseFloat(hours) }
-    });
-
-    await publishScheduleChange(month);
-    return NextResponse.json(norm);
 }

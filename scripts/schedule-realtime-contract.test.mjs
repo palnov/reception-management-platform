@@ -46,7 +46,7 @@ assert.match(scheduleOverviewBlock, /shifts:\s*withAuditLogs\(shifts,\s*shiftLog
 
 const shiftsRoute = read('app/api/shifts/route.ts');
 assert.match(shiftsRoute, /publishScheduleChange/);
-assert.match(shiftsRoute, /findFirst\(\{\s*where:\s*\{\s*employeeId,\s*date\s*\}/s);
+assert.match(shiftsRoute, /findFirst\(\{\s*where:\s*\{\s*employeeId,\s*date/s);
 assert.match(shiftsRoute, /where:\s*\{\s*id:\s*existing\.id\s*\}/s);
 
 const batchRoute = read('app/api/shifts/batch/route.ts');

@@ -3,6 +3,8 @@ import { prisma } from '@/lib/prisma';
 import { requireManager, requireSession } from '@/lib/api-auth';
 import { publishScheduleChange } from '@/lib/realtime-publisher';
 
+const MONTH_KEY_REGEX = /^\d{4}-\d{2}$/;
+
 export async function GET(request: Request) {
   try {
     const auth = await requireSession();
@@ -11,17 +13,17 @@ export async function GET(request: Request) {
     const { searchParams } = new URL(request.url);
     const month = searchParams.get('month'); // Expecting YYYY-MM
 
-    if (!month) {
-      return NextResponse.json({ error: 'Month is required' }, { status: 400 });
+    if (!month || !MONTH_KEY_REGEX.test(month)) {
+      return NextResponse.json({ error: 'Valid month (YYYY-MM) is required' }, { status: 400 });
     }
 
     const closedMonth = await prisma.closedMonth.findUnique({
       where: { month }
     });
 
-    return NextResponse.json({ 
-      month, 
-      isClosed: !!closedMonth?.isClosed 
+    return NextResponse.json({
+      month,
+      isClosed: !!closedMonth?.isClosed
     });
   } catch (error) {
     console.error('MONTH_STATUS_GET_ERROR:', error);
@@ -37,22 +39,26 @@ export async function POST(request: Request) {
     const body = await request.json();
     const { month, isClosed } = body;
 
-    if (!month) {
-      return NextResponse.json({ error: 'Month is required' }, { status: 400 });
+    if (typeof month !== 'string' || !MONTH_KEY_REGEX.test(month)) {
+      return NextResponse.json({ error: 'Valid month (YYYY-MM) is required' }, { status: 400 });
+    }
+
+    if (typeof isClosed !== 'boolean') {
+      return NextResponse.json({ error: 'isClosed must be a boolean' }, { status: 400 });
     }
 
     const now = new Date().toISOString();
     const result = await prisma.closedMonth.upsert({
       where: { month },
-      update: { 
-        isClosed, 
-        updatedAt: now 
+      update: {
+        isClosed,
+        updatedAt: now
       },
-      create: { 
-        month, 
-        isClosed, 
-        createdAt: now, 
-        updatedAt: now 
+      create: {
+        month,
+        isClosed,
+        createdAt: now,
+        updatedAt: now
       }
     });
 

@@ -49,19 +49,21 @@ assert.equal(sheet.getCell('A2').value, 'РАСЧЕТНЫЙ ЛИСТОК ЗА О
 assert.equal(sheet.getCell('C3').value, employee.name);
 assert.equal(sheet.getCell('C3').alignment.wrapText, true);
 assert.equal(sheet.getCell('I3').value, 'К выплате:');
-assert.equal(sheet.getCell('K3').value, 5133);
+assert.equal(sheet.getCell('K3').value, 5900);
 assert.equal(sheet.getCell('L3').master.address, 'K3');
 assert.equal(sheet.getCell('L8').master.address, 'K8');
 assert.deepEqual(['A8', 'H8', 'K8'].map(address => sheet.getCell(address).value), [
     'Вид', 'Расчетная база', 'Начислено (руб.)',
 ]);
 assert.equal(sheet.getCell('K20').value, 900);
-assert.equal(sheet.getCell('A21').value, 'Всего начислено');
-assert.equal(sheet.getCell('K21').value, 5900);
-assert.equal(sheet.getCell('A23').value, 'Утверждено (руководитель службы заботы)');
-assert.equal(sheet.getCell('A24').value, 'Сотрудник');
-for (const row of [23, 24]) {
+assert.equal(sheet.getCell('A21').value, 'Дозапись');
+assert.equal(sheet.getCell('K21').value, 0);
+assert.equal(sheet.getCell('A22').value, 'Всего начислено');
+assert.equal(sheet.getCell('K22').value, 5900);
+assert.equal(sheet.getCell('A24').value, 'Утверждено (руководитель службы заботы)');
+assert.equal(sheet.getCell('A25').value, 'Сотрудник');
+for (const row of [24, 25]) {
     assert.equal(sheet.getCell('I' + row).border.bottom.style, 'thin');
     assert.equal(sheet.getCell('L' + row).border.bottom.style, 'thin');
 }
-assert.equal(sheet.rowCount, 24, 'The signature lines must be the last rows');
+assert.equal(sheet.rowCount, 25, 'The signature lines must be the last rows');

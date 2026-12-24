@@ -1,6 +1,7 @@
 import { subMonths } from 'date-fns';
 import { prisma } from './prisma';
 import { getCurrentEmployee } from './current-user';
+import { SAFE_EMPLOYEE_SELECT } from './api-auth';
 import type { AuditLog, Prisma } from '@prisma/client';
 
 type EntityWithId = {
@@ -105,22 +106,24 @@ export async function getKpiOverview({
             sortOrder: isManager,
             roleHistory: {
                 where: {
-                    startDate: { lte: start },
+                    startDate: { lte: end },
                     OR: [
                         { endDate: null },
                         { endDate: { gte: start } },
                     ],
                 },
+                orderBy: { startDate: 'desc' },
                 take: 1,
             },
             salaryHistory: {
                 where: {
-                    startDate: { lte: start },
+                    startDate: { lte: end },
                     OR: [
                         { endDate: null },
                         { endDate: { gte: start } },
                     ],
                 },
+                orderBy: { startDate: 'desc' },
                 take: 1,
             },
         },
@@ -133,16 +136,16 @@ export async function getKpiOverview({
     });
     const kpiRecordsPromise = prisma.kpiRecord.findMany({
         where: { date: { gte: start, lte: end } },
-        include: { employee: true },
+        include: { employee: { select: SAFE_EMPLOYEE_SELECT } },
     });
     const promotionSalesPromise = prisma.promotionSale.findMany({
         where: { date: { gte: start, lte: end } },
-        include: { employee: true },
+        include: { employee: { select: SAFE_EMPLOYEE_SELECT } },
         orderBy: { date: 'desc' },
     });
     const registrationKpisPromise = prisma.registrationKpi.findMany({
         where: { date: { gte: start, lte: end } },
-        include: { employee: true },
+        include: { employee: { select: SAFE_EMPLOYEE_SELECT } },
         orderBy: { date: 'desc' },
     });
     const monthlyChecklistsPromise = prisma.monthlyChecklist.findMany({
@@ -150,7 +153,7 @@ export async function getKpiOverview({
     });
     const dailyChecklistsPromise = prisma.dailyChecklist.findMany({
         where: { date: { gte: start, lte: end } },
-        include: { employee: true },
+        include: { employee: { select: SAFE_EMPLOYEE_SELECT } },
         orderBy: { date: 'desc' },
     });
     const normPromise = prisma.monthlyNorm.findUnique({
@@ -228,10 +231,11 @@ export async function getKpiOverview({
         currentUser,
         employees: employees
             .map((employee) => {
+                const canViewSalary = isManager || currentUser?.id === employee.id;
                 const role = employee.roleHistory[0]?.role || employee.role;
                 const seniorId = employee.roleHistory[0]?.seniorId ?? employee.seniorId;
-                const baseSalary = employee.salaryHistory[0]?.baseSalary ?? employee.baseSalary;
-                const hourlyRate = employee.salaryHistory[0]?.hourlyRate ?? employee.hourlyRate;
+                const baseSalary = canViewSalary ? (employee.salaryHistory[0]?.baseSalary ?? employee.baseSalary) : 0;
+                const hourlyRate = canViewSalary ? (employee.salaryHistory[0]?.hourlyRate ?? employee.hourlyRate) : 0;
 
                 return {
                     id: employee.id,
@@ -344,9 +348,19 @@ export async function getScheduleOverview(month: string) {
         })
         : [];
 
+    const isManager = currentUser?.role === 'MANAGER';
     return {
         currentUser,
-        employees: employees.filter((employee) => employee.role !== 'MANAGER'),
+        employees: employees
+            .filter((employee) => employee.role !== 'MANAGER')
+            .map((employee) => {
+                const canViewSalary = isManager || currentUser?.id === employee.id;
+                return {
+                    ...employee,
+                    baseSalary: canViewSalary ? employee.baseSalary : 0,
+                    hourlyRate: canViewSalary ? employee.hourlyRate : 0,
+                };
+            }),
         shifts: withAuditLogs(shifts, shiftLogs as AuditLog[]),
         prevMonthShifts,
         monthNorm: norm?.hours || 176,

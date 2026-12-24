@@ -1,4 +1,3 @@
-
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { requireSession } from '@/lib/api-auth';
@@ -23,7 +22,8 @@ export async function GET(request: Request) {
                 entityId,
                 entityType,
             },
-            orderBy: { timestamp: 'desc' }
+            orderBy: { timestamp: 'desc' },
+            take: 200,
         });
 
         return NextResponse.json(logs);

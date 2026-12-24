@@ -245,7 +245,7 @@ export default function SalesPage() {
         if (activeEmployeeId !== 'all') {
             text = sales.filter(s => s.employeeId === activeEmployeeId);
         }
-        return text.sort((a, b) => {
+        return [...text].sort((a, b) => {
             const dateA = new Date(a.date).getTime();
             const dateB = new Date(b.date).getTime();
             return sortOrder === 'asc' ? dateA - dateB : dateB - dateA;
@@ -268,7 +268,7 @@ export default function SalesPage() {
                     </div>
                     <div className="flex flex-wrap items-center justify-start gap-3 lg:justify-end">
                         <MonthStatusBadge isClosed={isClosed} />
-                        {employees.find(e => e.role === 'MANAGER') && (
+                        {currentUser?.role === 'MANAGER' && (
                             <MonthClosureControls
                                 currentMonth={currentMonth}
                                 isClosed={isClosed}
@@ -502,7 +502,7 @@ export default function SalesPage() {
                                 <td className="px-6 py-4 text-zinc-600">
                                     <div className="flex items-center gap-2">
                                         {s.productName}
-                                        {s.auditLogs && s.auditLogs.length > 0 && <InfoTooltip logs={s.auditLogs} />}
+                                        {s.auditLogs && s.auditLogs.length > 0 && <InfoTooltip logs={s.auditLogs} currentUser={currentUser} />}
                                     </div>
                                 </td>
                                 <td className="px-6 py-4 text-right text-zinc-500">{s.price.toFixed(0)} ₽</td>

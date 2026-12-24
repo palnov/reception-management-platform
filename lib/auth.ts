@@ -29,7 +29,7 @@ function shouldUseSecureCookies() {
     return process.env.NODE_ENV === 'production';
 }
 
-export async function login(employee: { id: string, name: string, role: string }) {
+export async function login(employee: { id: string; name: string; role: string }) {
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
     const session = await encrypt({ employee, expiresAt });
 
@@ -45,7 +45,13 @@ export async function login(employee: { id: string, name: string, role: string }
 
 export async function logout() {
     const cookieStore = await cookies();
-    cookieStore.set('session', '', { expires: new Date(0), path: '/' });
+    cookieStore.set('session', '', {
+        httpOnly: true,
+        secure: shouldUseSecureCookies(),
+        sameSite: 'lax',
+        expires: new Date(0),
+        path: '/',
+    });
 }
 
 export async function getSession() {

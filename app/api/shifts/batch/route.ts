@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { getSession } from '@/lib/auth';
 import { calculateDiff } from '@/lib/audit';
+import { requireSession } from '@/lib/api-auth';
 import { clampShiftCoefficient } from '@/lib/employee-roles';
 import { publishScheduleChange } from '@/lib/realtime-publisher';
 
@@ -61,10 +61,11 @@ async function findClosedMonths(dates: string[]) {
 }
 
 export async function POST(request: Request) {
-    const session = await getSession();
-    if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const auth = await requireSession();
+    if (auth.response) return auth.response;
+    const session = auth.session;
 
-    const role = session.employee?.role;
+    const role = session.employee.role;
     if (role !== 'MANAGER' && role !== 'SENIOR') {
         return NextResponse.json({ error: 'Access Denied' }, { status: 403 });
     }
@@ -76,10 +77,11 @@ export async function POST(request: Request) {
         const results: BatchShiftResults = {};
         const changedMonths = new Set<string>();
 
-        // 1. Handle Deletions (Soft Delete with Audit)
+        // 1. Pre-validate Deletions
+        let shiftsToDelete: Array<Awaited<ReturnType<typeof prisma.shift.findMany>>[number] & { employee: { id: string; seniorId: string | null } }> = [];
         if (Array.isArray(deleteIds) && deleteIds.length > 0) {
-            const shiftsToDelete = await prisma.shift.findMany({
-                where: { id: { in: deleteIds } },
+            shiftsToDelete = await prisma.shift.findMany({
+                where: { id: { in: deleteIds }, isDeleted: false },
                 include: {
                     employee: {
                         select: { id: true, seniorId: true },
@@ -99,40 +101,22 @@ export async function POST(request: Request) {
                 if (closedMonths.length > 0) {
                     return NextResponse.json({ error: 'Month is closed for editing' }, { status: 403 });
                 }
-
-                shiftsToDelete.forEach((shift) => changedMonths.add(toMonthKey(shift.date)));
-                await prisma.$transaction([
-                    ...shiftsToDelete.map(shift =>
-                        prisma.auditLog.create({
-                            data: {
-                                entityType: 'SHIFT',
-                                entityId: shift.id,
-                                action: 'DELETE',
-                                changedBy: session.employee.name,
-                                changedByRole: session.employee.role,
-                                timestamp: new Date().toISOString(),
-                                details: JSON.stringify(shift)
-                            }
-                        })
-                    ),
-                    prisma.shift.updateMany({
-                        where: { id: { in: shiftsToDelete.map(s => s.id) } },
-                        data: { isDeleted: true }
-                    })
-                ]);
             }
-            results.deleted = { count: deleteIds.length };
         }
 
-        // 2. Handle Upserts (Operations)
+        // 2. Pre-validate Upserts (Operations)
+        let validOperations: BatchShiftOperation[] = [];
+        let existingShifts: Awaited<ReturnType<typeof prisma.shift.findMany>> = [];
+        const existingMap = new Map<string, (typeof existingShifts)[number]>();
+        const employeeDateMap = new Map<string, { id: string; hireDate: string; dismissalDate: string; seniorId: string | null; role: string; maxCoefficient: number }>();
+
         if (Array.isArray(operations) && operations.length > 0) {
             const closedMonths = await findClosedMonths(operations.map(op => op.date));
             if (closedMonths.length > 0) {
                 return NextResponse.json({ error: 'Month is closed for editing' }, { status: 403 });
             }
 
-            // Optimization: fetch all existing shifts for the given employee+date combinations
-            const existingShifts = await prisma.shift.findMany({
+            existingShifts = await prisma.shift.findMany({
                 where: {
                     OR: operations.map(op => ({
                         employeeId: op.employeeId,
@@ -140,17 +124,14 @@ export async function POST(request: Request) {
                     }))
                 }
             });
-
-            const existingMap = new Map<string, (typeof existingShifts)[number]>();
             existingShifts.forEach(s => existingMap.set(`${s.employeeId}_${s.date}`, s));
 
-            // Fetch dismissal dates for all involved employees
             const involvedEmpIds = [...new Set(operations.map(op => op.employeeId))];
             const involvedEmps = await prisma.employee.findMany({
                 where: { id: { in: involvedEmpIds } },
                 select: { id: true, hireDate: true, dismissalDate: true, seniorId: true, role: true, maxCoefficient: true }
             });
-            const employeeDateMap = new Map(involvedEmps.map(e => [e.id, e]));
+            involvedEmps.forEach(e => employeeDateMap.set(e.id, e));
 
             for (const op of operations) {
                 const employee = employeeDateMap.get(op.employeeId);
@@ -166,79 +147,104 @@ export async function POST(request: Request) {
                 }
             }
 
-            const validOperations = operations.filter(op => {
+            validOperations = operations.filter(op => {
                 const employeeDates = employeeDateMap.get(op.employeeId);
                 const dDate = employeeDates?.dismissalDate;
                 const hDate = employeeDates?.hireDate;
-                
+
                 if (dDate && op.date >= dDate) return false;
                 if (hDate && op.date < hDate) return false;
                 return true;
             });
+        }
 
-            if (validOperations.length === 0 && operations.length > 0) {
-                // All requested operations were invalid (e.g. all past dismissal)
-                // We can either return error or just skip. Let's return error if all were rejected.
-                // But wait, some might be valid. Let's just process the valid ones.
+        // 3. Execute deletions and upserts atomically in a single transaction
+        const txResult = await prisma.$transaction(async (tx) => {
+            let deletedCount = 0;
+            const upserted: Awaited<ReturnType<typeof prisma.shift.findMany>> = [];
+
+            if (shiftsToDelete.length > 0) {
+                await tx.shift.updateMany({
+                    where: { id: { in: shiftsToDelete.map(s => s.id) } },
+                    data: { isDeleted: true }
+                });
+                const nowIso = new Date().toISOString();
+                for (const shift of shiftsToDelete) {
+                    changedMonths.add(toMonthKey(shift.date));
+                    await tx.auditLog.create({
+                        data: {
+                            entityType: 'SHIFT',
+                            entityId: shift.id,
+                            action: 'DELETE',
+                            changedBy: session.employee.name,
+                            changedByRole: session.employee.role,
+                            timestamp: nowIso,
+                            details: JSON.stringify(shift)
+                        }
+                    });
+                }
+                deletedCount = shiftsToDelete.length;
             }
 
-            validOperations.forEach((op) => changedMonths.add(toMonthKey(op.date)));
+            for (const op of validOperations) {
+                changedMonths.add(toMonthKey(op.date));
+                const existing = op.id
+                    ? existingShifts.find((shift) => shift.id === op.id) || existingMap.get(`${op.employeeId}_${op.date}`)
+                    : existingMap.get(`${op.employeeId}_${op.date}`);
+                const data = {
+                    date: op.date,
+                    employeeId: op.employeeId,
+                    type: op.type,
+                    hours: toNumber(op.hours),
+                    cabinetClosed: !!op.cabinetClosed,
+                    centerClosed: !!op.centerClosed,
+                    isActingLead: !!op.isActingLead,
+                    isTrainee: !!op.isTrainee,
+                    coefficient: clampShiftCoefficient(op.coefficient, employeeDateMap.get(op.employeeId)),
+                    createdBy: existing?.createdBy || session.employee.name,
+                    isDeleted: false,
+                };
 
-            results.upserted = await prisma.$transaction(async (tx) => {
-                const upserted: Awaited<ReturnType<typeof prisma.shift.findMany>> = [];
+                const shift = existing
+                    ? await tx.shift.update({ where: { id: existing.id }, data })
+                    : await tx.shift.create({ data });
+                upserted.push(shift);
 
-                for (const op of validOperations) {
-                    const existing = op.id
-                        ? existingShifts.find((shift) => shift.id === op.id) || existingMap.get(`${op.employeeId}_${op.date}`)
-                        : existingMap.get(`${op.employeeId}_${op.date}`);
-                    const data = {
-                        date: op.date,
-                        employeeId: op.employeeId,
-                        type: op.type,
-                        hours: toNumber(op.hours),
-                        cabinetClosed: !!op.cabinetClosed,
-                        centerClosed: !!op.centerClosed,
-                        isActingLead: !!op.isActingLead,
-                        isTrainee: !!op.isTrainee,
-                        coefficient: clampShiftCoefficient(op.coefficient, employeeDateMap.get(op.employeeId)),
-                        createdBy: existing?.createdBy || session.employee.name,
-                        isDeleted: false,
+                const details = existing
+                    ? calculateDiff(existing, data)
+                    : {
+                        type: data.type,
+                        hours: data.hours,
+                        cabinetClosed: data.cabinetClosed,
+                        centerClosed: data.centerClosed,
+                        isActingLead: data.isActingLead,
+                        isTrainee: data.isTrainee,
+                        coefficient: data.coefficient,
                     };
 
-                    const shift = existing
-                        ? await tx.shift.update({ where: { id: existing.id }, data })
-                        : await tx.shift.create({ data });
-                    upserted.push(shift);
-
-                    const details = existing
-                        ? calculateDiff(existing, data)
-                        : {
-                            type: data.type,
-                            hours: data.hours,
-                            cabinetClosed: data.cabinetClosed,
-                            centerClosed: data.centerClosed,
-                            isActingLead: data.isActingLead,
-                            isTrainee: data.isTrainee,
-                            coefficient: data.coefficient,
-                        };
-
-                    if (!existing || details) {
-                        await tx.auditLog.create({
-                            data: {
-                                entityType: 'SHIFT',
-                                entityId: shift.id,
-                                action: existing ? 'UPDATE' : 'CREATE',
-                                changedBy: session.employee.name,
-                                changedByRole: session.employee.role,
-                                timestamp: new Date().toISOString(),
-                                details: JSON.stringify(details),
-                            },
-                        });
-                    }
+                if (!existing || details) {
+                    await tx.auditLog.create({
+                        data: {
+                            entityType: 'SHIFT',
+                            entityId: shift.id,
+                            action: existing ? 'UPDATE' : 'CREATE',
+                            changedBy: session.employee.name,
+                            changedByRole: session.employee.role,
+                            timestamp: new Date().toISOString(),
+                            details: JSON.stringify(details),
+                        },
+                    });
                 }
+            }
 
-                return upserted;
-            });
+            return { deletedCount, upserted };
+        });
+
+        if (Array.isArray(deleteIds) && deleteIds.length > 0) {
+            results.deleted = { count: txResult.deletedCount };
+        }
+        if (Array.isArray(operations) && operations.length > 0) {
+            results.upserted = txResult.upserted;
         }
 
         await Promise.all([...changedMonths].map((month) => publishScheduleChange(month)));

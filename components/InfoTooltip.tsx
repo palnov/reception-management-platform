@@ -1,4 +1,3 @@
-
 'use client';
 
 import { Info, Clock, RotateCcw } from 'lucide-react';
@@ -8,6 +7,7 @@ import { useState, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { AuditHistoryModal } from './AuditHistoryModal';
 import { useIsClient } from '@/lib/useIsClient';
+import { getEmployeeRoleLabel } from '@/lib/employee-roles';
 
 interface AuditLog {
     id: string;
@@ -17,7 +17,6 @@ interface AuditLog {
     timestamp: string;
     details: string | null;
 }
-
 
 interface CurrentUser {
     id: string;
@@ -34,7 +33,7 @@ interface InfoTooltipProps {
     isOwnShift?: boolean;
 }
 
-export function InfoTooltip({ logs, className = "", onAuditClick, currentUser, isOwnShift = false }: InfoTooltipProps) {
+export function InfoTooltip({ logs, className = '', onAuditClick, currentUser, isOwnShift = false }: InfoTooltipProps) {
     const [isVisible, setIsVisible] = useState(false);
     const [showHistory, setShowHistory] = useState(false);
     const [position, setPosition] = useState({ top: 0, left: 0 });
@@ -45,8 +44,8 @@ export function InfoTooltip({ logs, className = "", onAuditClick, currentUser, i
         if (iconRef.current) {
             const rect = iconRef.current.getBoundingClientRect();
             setPosition({
-                top: rect.top + window.scrollY,
-                left: rect.left + window.scrollX + rect.width / 2
+                top: rect.top,
+                left: rect.left + rect.width / 2
             });
         }
         setIsVisible(true);
@@ -78,7 +77,7 @@ export function InfoTooltip({ logs, className = "", onAuditClick, currentUser, i
                     <div>
                         <div className="text-xs font-bold text-white">{lastLog.changedBy}</div>
                         <div className="text-[10px] text-zinc-400">
-                            {lastLog.changedByRole === 'MANAGER' ? 'Руководитель' : lastLog.changedByRole === 'SENIOR' ? 'Старший смены' : 'Администратор'}
+                            {getEmployeeRoleLabel(lastLog.changedByRole)}
                         </div>
                     </div>
                     <div className="text-right">
@@ -121,14 +120,11 @@ export function InfoTooltip({ logs, className = "", onAuditClick, currentUser, i
                 data-audit-ignore="true"
                 onMouseEnter={showTooltip}
                 onMouseLeave={() => setIsVisible(false)}
-                // Capture phase guards
                 onMouseDownCapture={stop}
                 onMouseUpCapture={stop}
                 onPointerDownCapture={stop}
                 onPointerUpCapture={stop}
                 onContextMenuCapture={stop}
-                onClickCapture={handleIconClick}
-                // Bubble phase guards
                 onMouseDown={stop}
                 onMouseUp={stop}
                 onPointerDown={stop}

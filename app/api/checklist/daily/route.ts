@@ -1,9 +1,8 @@
 import { prisma } from '@/lib/prisma';
 import { NextResponse } from 'next/server';
-import { getSession } from '@/lib/auth';
 import { logAudit, calculateDiff } from '@/lib/audit';
 import { isMonthClosed } from '@/lib/monthStatus';
-import { requireSession } from '@/lib/api-auth';
+import { canEditEmployeeRecord, requireSession, SAFE_EMPLOYEE_SELECT } from '@/lib/api-auth';
 import type { AuditLog } from '@prisma/client';
 
 export async function GET(request: Request) {
@@ -24,7 +23,9 @@ export async function GET(request: Request) {
                 }
             },
             include: {
-                employee: true
+                employee: {
+                    select: SAFE_EMPLOYEE_SELECT,
+                }
             },
             orderBy: {
                 date: 'desc'
@@ -33,22 +34,24 @@ export async function GET(request: Request) {
 
         // Fetch audit logs
         const recordIds = records.map(r => r.id);
-        const logs = await prisma.auditLog.findMany({
-            where: {
-                entityType: 'DAILY_CHECKLIST',
-                entityId: { in: recordIds }
-            },
-            orderBy: { timestamp: 'desc' },
-            select: includeDetails ? undefined : {
-                id: true,
-                entityId: true,
-                entityType: true,
-                action: true,
-                changedBy: true,
-                changedByRole: true,
-                timestamp: true,
-            }
-        });
+        const logs = recordIds.length > 0
+            ? await prisma.auditLog.findMany({
+                where: {
+                    entityType: 'DAILY_CHECKLIST',
+                    entityId: { in: recordIds }
+                },
+                orderBy: { timestamp: 'desc' },
+                select: includeDetails ? undefined : {
+                    id: true,
+                    entityId: true,
+                    entityType: true,
+                    action: true,
+                    changedBy: true,
+                    changedByRole: true,
+                    timestamp: true,
+                }
+            })
+            : [];
 
         const logsByRecordId = new Map<string, AuditLog[]>();
         logs.forEach(log => {
@@ -70,11 +73,20 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
     try {
-        const session = await getSession();
-        if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+        const auth = await requireSession();
+        if (auth.response) return auth.response;
+        const session = auth.session;
 
         const body = await request.json();
         const { date, employeeId, criterion1, criterion2, criterion3, criterion4, criterion5, criterion6 } = body;
+
+        if (!date || !employeeId) {
+            return NextResponse.json({ error: 'Date and employeeId are required' }, { status: 400 });
+        }
+
+        if (!canEditEmployeeRecord(session.employee.role, session.employee.id, employeeId)) {
+            return NextResponse.json({ error: 'Access Denied' }, { status: 403 });
+        }
 
         if (await isMonthClosed(date)) {
             return NextResponse.json({ error: 'Month is closed for editing' }, { status: 403 });
@@ -89,12 +101,16 @@ export async function POST(request: Request) {
             return NextResponse.json({ error: 'Запись на эту дату уже существует' }, { status: 409 });
         }
 
-        const c1 = Number(criterion1) || 0;
-        const c2 = Number(criterion2) || 0;
-        const c3 = Number(criterion3) || 0;
-        const c4 = Number(criterion4) || 0;
-        const c5 = Number(criterion5) || 0;
-        const c6 = Number(criterion6) || 0;
+        const c1 = Number(criterion1 ?? 0);
+        const c2 = Number(criterion2 ?? 0);
+        const c3 = Number(criterion3 ?? 0);
+        const c4 = Number(criterion4 ?? 0);
+        const c5 = Number(criterion5 ?? 0);
+        const c6 = Number(criterion6 ?? 0);
+        const criteria = [c1, c2, c3, c4, c5, c6];
+        if (criteria.some((val) => !Number.isFinite(val) || val < 0 || val > 100)) {
+            return NextResponse.json({ error: 'Criteria must be between 0 and 100' }, { status: 400 });
+        }
 
         const totalScore = (c1 + c2 + c3 + c4 + c5 + c6) / 6;
 
@@ -130,18 +146,28 @@ export async function POST(request: Request) {
 
 export async function PUT(request: Request) {
     try {
-        const session = await getSession();
-        if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+        const auth = await requireSession();
+        if (auth.response) return auth.response;
+        const session = auth.session;
 
         const body = await request.json();
         const { id, date, employeeId, criterion1, criterion2, criterion3, criterion4, criterion5, criterion6 } = body;
 
-        if (!id) return NextResponse.json({ error: 'ID required' }, { status: 400 });
+        if (!id || !date || !employeeId) {
+            return NextResponse.json({ error: 'ID, date and employeeId are required' }, { status: 400 });
+        }
 
         const existing = await prisma.dailyChecklist.findUnique({ where: { id } });
         if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 });
 
-        if (await isMonthClosed(date)) {
+        if (
+            !canEditEmployeeRecord(session.employee.role, session.employee.id, existing.employeeId) ||
+            !canEditEmployeeRecord(session.employee.role, session.employee.id, employeeId)
+        ) {
+            return NextResponse.json({ error: 'Access Denied' }, { status: 403 });
+        }
+
+        if (await isMonthClosed(existing.date) || (existing.date !== date && await isMonthClosed(date))) {
             return NextResponse.json({ error: 'Month is closed for editing' }, { status: 403 });
         }
 
@@ -159,12 +185,16 @@ export async function PUT(request: Request) {
             }
         }
 
-        const c1 = Number(criterion1) || 0;
-        const c2 = Number(criterion2) || 0;
-        const c3 = Number(criterion3) || 0;
-        const c4 = Number(criterion4) || 0;
-        const c5 = Number(criterion5) || 0;
-        const c6 = Number(criterion6) || 0;
+        const c1 = Number(criterion1 ?? 0);
+        const c2 = Number(criterion2 ?? 0);
+        const c3 = Number(criterion3 ?? 0);
+        const c4 = Number(criterion4 ?? 0);
+        const c5 = Number(criterion5 ?? 0);
+        const c6 = Number(criterion6 ?? 0);
+        const criteria = [c1, c2, c3, c4, c5, c6];
+        if (criteria.some((val) => !Number.isFinite(val) || val < 0 || val > 100)) {
+            return NextResponse.json({ error: 'Criteria must be between 0 and 100' }, { status: 400 });
+        }
 
         const totalScore = (c1 + c2 + c3 + c4 + c5 + c6) / 6;
 
@@ -200,8 +230,9 @@ export async function PUT(request: Request) {
 
 export async function DELETE(request: Request) {
     try {
-        const session = await getSession();
-        if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+        const auth = await requireSession();
+        if (auth.response) return auth.response;
+        const session = auth.session;
 
         const { searchParams } = new URL(request.url);
         const id = searchParams.get('id');
@@ -211,12 +242,16 @@ export async function DELETE(request: Request) {
         const existing = await prisma.dailyChecklist.findUnique({ where: { id } });
         if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 });
 
+        if (!canEditEmployeeRecord(session.employee.role, session.employee.id, existing.employeeId)) {
+            return NextResponse.json({ error: 'Access Denied' }, { status: 403 });
+        }
+
         if (await isMonthClosed(existing.date)) {
             return NextResponse.json({ error: 'Month is closed for editing' }, { status: 403 });
         }
 
-        await logAudit('DAILY_CHECKLIST', id, 'DELETE', existing, session);
         await prisma.dailyChecklist.delete({ where: { id } });
+        await logAudit('DAILY_CHECKLIST', id, 'DELETE', existing, session);
 
         return NextResponse.json({ success: true });
     } catch (error) {

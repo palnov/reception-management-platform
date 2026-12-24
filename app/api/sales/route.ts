@@ -1,9 +1,8 @@
 import { prisma } from '@/lib/prisma';
 import { NextResponse } from 'next/server';
-import { getSession } from '@/lib/auth';
 import { logAudit, calculateDiff } from '@/lib/audit';
 import { isMonthClosed } from '@/lib/monthStatus';
-import { requireSession } from '@/lib/api-auth';
+import { canEditEmployeeRecord, requireSession, SAFE_EMPLOYEE_SELECT } from '@/lib/api-auth';
 import type { AuditLog } from '@prisma/client';
 
 export async function GET(request: Request) {
@@ -24,7 +23,9 @@ export async function GET(request: Request) {
                 }
             },
             include: {
-                employee: true
+                employee: {
+                    select: SAFE_EMPLOYEE_SELECT,
+                }
             },
             orderBy: {
                 date: 'desc'
@@ -33,22 +34,24 @@ export async function GET(request: Request) {
 
         // Fetch audit logs
         const saleIds = sales.map(s => s.id);
-        const logs = await prisma.auditLog.findMany({
-            where: {
-                entityType: 'SALE',
-                entityId: { in: saleIds }
-            },
-            orderBy: { timestamp: 'desc' },
-            select: includeDetails ? undefined : {
-                id: true,
-                entityId: true,
-                entityType: true,
-                action: true,
-                changedBy: true,
-                changedByRole: true,
-                timestamp: true,
-            }
-        });
+        const logs = saleIds.length > 0
+            ? await prisma.auditLog.findMany({
+                where: {
+                    entityType: 'SALE',
+                    entityId: { in: saleIds }
+                },
+                orderBy: { timestamp: 'desc' },
+                select: includeDetails ? undefined : {
+                    id: true,
+                    entityId: true,
+                    entityType: true,
+                    action: true,
+                    changedBy: true,
+                    changedByRole: true,
+                    timestamp: true,
+                }
+            })
+            : [];
 
         const logsBySaleId = new Map<string, AuditLog[]>();
         logs.forEach(log => {
@@ -70,28 +73,43 @@ export async function GET(request: Request) {
 
 export async function PUT(request: Request) {
     try {
-        const session = await getSession();
-        if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+        const auth = await requireSession();
+        if (auth.response) return auth.response;
+        const session = auth.session;
 
         const body = await request.json();
         const { id, date, employeeId, patientId, productName, price } = body;
 
-        if (await isMonthClosed(date)) {
-            return NextResponse.json({ error: 'Month is closed for editing' }, { status: 403 });
+        if (!id || !date || !employeeId || !productName) {
+            return NextResponse.json({ error: 'ID, date, employeeId and productName are required' }, { status: 400 });
         }
-
-        if (!id) return NextResponse.json({ error: 'ID required' }, { status: 400 });
 
         const existing = await prisma.promotionSale.findUnique({ where: { id } });
         if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 });
 
-        const bonus = (Number(price) || 0) * 0.07;
+        if (
+            !canEditEmployeeRecord(session.employee.role, session.employee.id, existing.employeeId) ||
+            !canEditEmployeeRecord(session.employee.role, session.employee.id, employeeId)
+        ) {
+            return NextResponse.json({ error: 'Access Denied' }, { status: 403 });
+        }
+
+        if (await isMonthClosed(existing.date) || (existing.date !== date && await isMonthClosed(date))) {
+            return NextResponse.json({ error: 'Month is closed for editing' }, { status: 403 });
+        }
+
+        const numericPrice = Number(price);
+        if (!Number.isFinite(numericPrice) || numericPrice < 0) {
+            return NextResponse.json({ error: 'Price must be a non-negative number' }, { status: 400 });
+        }
+
+        const bonus = numericPrice * 0.07;
         const newData = {
             date,
             employeeId,
             patientId,
             productName,
-            price: Number(price) || 0,
+            price: numericPrice,
             bonus: bonus
         };
 
@@ -114,17 +132,31 @@ export async function PUT(request: Request) {
 
 export async function POST(request: Request) {
     try {
-        const session = await getSession();
-        if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+        const auth = await requireSession();
+        if (auth.response) return auth.response;
+        const session = auth.session;
 
         const body = await request.json();
         const { date, employeeId, patientId, productName, price } = body;
+
+        if (!date || !employeeId || !productName) {
+            return NextResponse.json({ error: 'Date, employeeId and productName are required' }, { status: 400 });
+        }
+
+        if (!canEditEmployeeRecord(session.employee.role, session.employee.id, employeeId)) {
+            return NextResponse.json({ error: 'Access Denied' }, { status: 403 });
+        }
 
         if (await isMonthClosed(date)) {
             return NextResponse.json({ error: 'Month is closed for editing' }, { status: 403 });
         }
 
-        const bonus = (Number(price) || 0) * 0.07;
+        const numericPrice = Number(price);
+        if (!Number.isFinite(numericPrice) || numericPrice < 0) {
+            return NextResponse.json({ error: 'Price must be a non-negative number' }, { status: 400 });
+        }
+
+        const bonus = numericPrice * 0.07;
 
         const sale = await prisma.promotionSale.create({
             data: {
@@ -132,13 +164,13 @@ export async function POST(request: Request) {
                 employeeId,
                 patientId,
                 productName,
-                price: Number(price) || 0,
+                price: numericPrice,
                 bonus: bonus,
                 createdBy: session.employee.name
             }
         });
 
-        await logAudit('SALE', sale.id, 'CREATE', { productName, price, patientId }, session);
+        await logAudit('SALE', sale.id, 'CREATE', { productName, price: numericPrice, patientId }, session);
         return NextResponse.json(sale);
     } catch (error) {
         console.error('SALES_POST_ERROR:', error);
@@ -147,8 +179,9 @@ export async function POST(request: Request) {
 }
 
 export async function DELETE(request: Request) {
-    const session = await getSession();
-    if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const auth = await requireSession();
+    if (auth.response) return auth.response;
+    const session = auth.session;
 
     const { searchParams } = new URL(request.url);
     const id = searchParams.get('id');
@@ -159,14 +192,16 @@ export async function DELETE(request: Request) {
         const existing = await prisma.promotionSale.findUnique({ where: { id } });
         if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 });
 
+        if (!canEditEmployeeRecord(session.employee.role, session.employee.id, existing.employeeId)) {
+            return NextResponse.json({ error: 'Access Denied' }, { status: 403 });
+        }
+
         if (await isMonthClosed(existing.date)) {
             return NextResponse.json({ error: 'Month is closed for editing' }, { status: 403 });
         }
 
-        if (existing) {
-            await logAudit('SALE', id, 'DELETE', existing, session);
-            await prisma.promotionSale.delete({ where: { id } });
-        }
+        await prisma.promotionSale.delete({ where: { id } });
+        await logAudit('SALE', id, 'DELETE', existing, session);
         return NextResponse.json({ success: true });
     } catch (error) {
         console.error('SALES_DELETE_ERROR:', error);

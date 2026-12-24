@@ -60,6 +60,7 @@ const CRITERIA_LABELS = [
 export default function ChecklistPage() {
     const [currentMonth, setCurrentMonth] = useSharedMonth();
     const { isClosed, refresh: refreshMonthStatus } = useMonthStatus(currentMonth);
+    const [currentUser, setCurrentUser] = useState<{ id: string; name: string; role: string } | null>(null);
     const [employees, setEmployees] = useState<Employee[]>([]);
     const [records, setRecords] = useState<DailyChecklist[]>([]);
     const [activeEmployeeId, setActiveEmployeeId] = useState<string | 'all'>('all');
@@ -117,6 +118,13 @@ export default function ChecklistPage() {
             if (!ignore.val) setIsLoading(false);
         }
     }, [currentMonth]);
+
+    useEffect(() => {
+        fetch('/api/auth/me')
+            .then(res => (res.ok ? res.json() : null))
+            .then(data => setCurrentUser(data))
+            .catch(() => setCurrentUser(null));
+    }, []);
 
     useEffect(() => {
         const ignore = { val: false };
@@ -217,11 +225,13 @@ export default function ChecklistPage() {
                     </div>
                     <div className="flex flex-wrap items-center justify-start gap-3 lg:justify-end">
                         <MonthStatusBadge isClosed={isClosed} />
-                        <MonthClosureControls
-                            currentMonth={currentMonth}
-                            isClosed={isClosed}
-                            onStatusChange={refreshMonthStatus}
-                        />
+                        {currentUser?.role === 'MANAGER' && (
+                            <MonthClosureControls
+                                currentMonth={currentMonth}
+                                isClosed={isClosed}
+                                onStatusChange={refreshMonthStatus}
+                            />
+                        )}
                         <button
                             type="button"
                             onClick={() => {
@@ -372,7 +382,7 @@ export default function ChecklistPage() {
                                 <td className="px-6 py-4 font-bold text-zinc-900">
                                     <div className="flex items-center gap-2">
                                         {r.employee.name}
-                                        {r.auditLogs && r.auditLogs.length > 0 && <InfoTooltip logs={r.auditLogs} />}
+                                        {r.auditLogs && r.auditLogs.length > 0 && <InfoTooltip logs={r.auditLogs} currentUser={currentUser} />}
                                     </div>
                                 </td>
                                 <td className="px-6 py-4 text-center">

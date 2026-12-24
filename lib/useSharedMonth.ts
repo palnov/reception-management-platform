@@ -40,6 +40,10 @@ function storeMonth(date: Date) {
     } catch { }
 }
 
+function isSameMonthDate(a: Date, b: Date) {
+    return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth();
+}
+
 export function useSharedMonth(initialMonth?: string): [Date, (date: Date) => void] {
     const [currentMonth, setCurrentMonthState] = useState<Date>(() => getInitialMonth(initialMonth));
 
@@ -48,7 +52,8 @@ export function useSharedMonth(initialMonth?: string): [Date, (date: Date) => vo
             if (!value) return;
             const parsed = new Date(value);
             if (!isNaN(parsed.getTime())) {
-                setCurrentMonthState(startOfMonth(parsed));
+                const next = startOfMonth(parsed);
+                setCurrentMonthState((prev) => (isSameMonthDate(prev, next) ? prev : next));
             }
         };
 
@@ -65,7 +70,8 @@ export function useSharedMonth(initialMonth?: string): [Date, (date: Date) => vo
         const syncStoredMonth = window.setTimeout(() => {
             const storedMonth = getStoredMonth();
             if (storedMonth) {
-                setCurrentMonthState(startOfMonth(storedMonth));
+                const next = startOfMonth(storedMonth);
+                setCurrentMonthState((prev) => (isSameMonthDate(prev, next) ? prev : next));
             }
         }, 0);
 
@@ -79,7 +85,7 @@ export function useSharedMonth(initialMonth?: string): [Date, (date: Date) => vo
     const setCurrentMonth = useCallback((date: Date) => {
         const month = startOfMonth(date);
         storeMonth(month);
-        setCurrentMonthState(month);
+        setCurrentMonthState((prev) => (isSameMonthDate(prev, month) ? prev : month));
         window.dispatchEvent(new CustomEvent(SAME_TAB_MONTH_EVENT, {
             detail: month.toISOString(),
         }));

@@ -3,7 +3,8 @@
 import { useEffect, useRef } from 'react';
 
 const FALLBACK_SYNC_MS = 30000;
-const RECONNECT_MS = 3000;
+const BASE_RECONNECT_MS = 3000;
+const MAX_RECONNECT_MS = 30000;
 
 type ScheduleRealtimeOptions = {
   monthKey: string;
@@ -12,10 +13,15 @@ type ScheduleRealtimeOptions = {
 
 export function useScheduleRealtime({ monthKey, onMonthChanged }: ScheduleRealtimeOptions) {
   const callbackRef = useRef(onMonthChanged);
+  const monthKeyRef = useRef(monthKey);
 
   useEffect(() => {
     callbackRef.current = onMonthChanged;
   }, [onMonthChanged]);
+
+  useEffect(() => {
+    monthKeyRef.current = monthKey;
+  }, [monthKey]);
 
   useEffect(() => {
     let socket: WebSocket | null = null;
@@ -23,11 +29,13 @@ export function useScheduleRealtime({ monthKey, onMonthChanged }: ScheduleRealti
     let fallbackTimer: number | null = null;
     let disposed = false;
     let connectedOnce = false;
+    let reconnectAttempt = 0;
     const realtimeUrl = process.env.NEXT_PUBLIC_REALTIME_URL;
 
     const refresh = () => callbackRef.current();
 
     const startFallback = (reason: string) => {
+      if (disposed) return;
       if (fallbackTimer === null) {
         console.warn(`[SCHEDULE_REALTIME] Fallback polling enabled (${reason}).`);
         fallbackTimer = window.setInterval(refresh, FALLBACK_SYNC_MS);
@@ -58,6 +66,11 @@ export function useScheduleRealtime({ monthKey, onMonthChanged }: ScheduleRealti
       const currentSocket = new WebSocket(realtimeUrl);
       socket = currentSocket;
       currentSocket.onopen = () => {
+        if (disposed) {
+          currentSocket.close();
+          return;
+        }
+        reconnectAttempt = 0;
         stopFallback();
         if (connectedOnce) refresh();
         connectedOnce = true;
@@ -66,7 +79,7 @@ export function useScheduleRealtime({ monthKey, onMonthChanged }: ScheduleRealti
       currentSocket.onmessage = (event) => {
         try {
           const message = JSON.parse(event.data);
-          if (message.type === 'schedule.changed' && message.month === monthKey) {
+          if (message.type === 'schedule.changed' && message.month === monthKeyRef.current) {
             refresh();
           }
         } catch {
@@ -79,15 +92,17 @@ export function useScheduleRealtime({ monthKey, onMonthChanged }: ScheduleRealti
       };
       currentSocket.onclose = (event) => {
         if (socket === currentSocket) socket = null;
-        if (!disposed) {
-          console.warn(`[SCHEDULE_REALTIME] WebSocket disconnected (${event.code}); using fallback until reconnect.`);
-        }
+        if (disposed) return;
+
+        console.warn(`[SCHEDULE_REALTIME] WebSocket disconnected (${event.code}); using fallback until reconnect.`);
         startFallback('WebSocket disconnected');
-        if (!disposed && reconnectTimer === null) {
+        if (reconnectTimer === null) {
+          const delay = Math.min(MAX_RECONNECT_MS, BASE_RECONNECT_MS * Math.pow(2, reconnectAttempt));
+          reconnectAttempt += 1;
           reconnectTimer = window.setTimeout(() => {
             reconnectTimer = null;
             connect();
-          }, RECONNECT_MS);
+          }, delay);
         }
       };
     };
@@ -109,7 +124,7 @@ export function useScheduleRealtime({ monthKey, onMonthChanged }: ScheduleRealti
       document.removeEventListener('visibilitychange', handleVisibility);
       socket?.close();
     };
-  }, [monthKey]);
+  }, []);
 
   return null;
 }

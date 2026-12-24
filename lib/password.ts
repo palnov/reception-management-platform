@@ -12,14 +12,30 @@ export async function hashPassword(password: string) {
 }
 
 export async function verifyPassword(password: string, storedPassword: string) {
-    const [prefix, salt, key] = storedPassword.split('$');
+    if (typeof password !== 'string' || typeof storedPassword !== 'string') {
+        return false;
+    }
 
-    if (prefix !== HASH_PREFIX || !salt || !key) {
-        return password === storedPassword;
+    const parts = storedPassword.split('$');
+    const [prefix, salt, key] = parts;
+
+    if (prefix !== HASH_PREFIX || !salt || !key || parts.length !== 3) {
+        const a = Buffer.from(password, 'utf8');
+        const b = Buffer.from(storedPassword, 'utf8');
+        if (a.length !== b.length) return false;
+        return timingSafeEqual(a, b);
+    }
+
+    if (key.length !== KEY_LENGTH * 2 || !/^[0-9a-f]+$/i.test(key)) {
+        return false;
     }
 
     const storedKey = Buffer.from(key, 'hex');
-    const derivedKey = await scrypt(password, salt, storedKey.length) as Buffer;
+    if (storedKey.length !== KEY_LENGTH) {
+        return false;
+    }
+
+    const derivedKey = await scrypt(password, salt, KEY_LENGTH) as Buffer;
 
     return storedKey.length === derivedKey.length && timingSafeEqual(storedKey, derivedKey);
 }

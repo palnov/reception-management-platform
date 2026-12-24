@@ -1,9 +1,8 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { getSession } from '@/lib/auth';
 import { logAudit, calculateDiff } from '@/lib/audit';
 import { isMonthClosed } from '@/lib/monthStatus';
-import { requireSession } from '@/lib/api-auth';
+import { requireManager, requireSession, SAFE_EMPLOYEE_SELECT } from '@/lib/api-auth';
 import type { AuditLog } from '@prisma/client';
 
 export async function GET(request: Request) {
@@ -28,28 +27,32 @@ export async function GET(request: Request) {
                 },
             },
             include: {
-                employee: true,
+                employee: {
+                    select: SAFE_EMPLOYEE_SELECT,
+                },
             },
         });
 
         // Fetch audit logs
         const recordIds = records.map(r => r.id);
-        const logs = await prisma.auditLog.findMany({
-            where: {
-                entityType: 'KPI',
-                entityId: { in: recordIds }
-            },
-            orderBy: { timestamp: 'desc' },
-            select: includeDetails ? undefined : {
-                id: true,
-                entityId: true,
-                entityType: true,
-                action: true,
-                changedBy: true,
-                changedByRole: true,
-                timestamp: true,
-            }
-        });
+        const logs = recordIds.length > 0
+            ? await prisma.auditLog.findMany({
+                where: {
+                    entityType: 'KPI',
+                    entityId: { in: recordIds }
+                },
+                orderBy: { timestamp: 'desc' },
+                select: includeDetails ? undefined : {
+                    id: true,
+                    entityId: true,
+                    entityType: true,
+                    action: true,
+                    changedBy: true,
+                    changedByRole: true,
+                    timestamp: true,
+                }
+            })
+            : [];
 
         const logsByRecordId = new Map<string, AuditLog[]>();
         logs.forEach(log => {
@@ -71,13 +74,32 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
     try {
-        const session = await getSession();
-        if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+        const auth = await requireManager();
+        if (auth.response) return auth.response;
+        const session = auth.session;
 
         const json = await request.json();
 
+        if (!json?.date || !json?.employeeId) {
+            return NextResponse.json({ error: 'Date and employeeId are required' }, { status: 400 });
+        }
+
         if (await isMonthClosed(json.date)) {
             return NextResponse.json({ error: 'Month is closed for editing' }, { status: 403 });
+        }
+
+        const qualityScore = Number(json.qualityScore ?? 0);
+        const errorsCount = Number.parseInt(String(json.errorsCount ?? 0), 10);
+        const salesBonus = Number(json.salesBonus ?? 0);
+        const checkList = Number(json.checkList ?? 0);
+
+        if (
+            !Number.isFinite(qualityScore) ||
+            !Number.isFinite(errorsCount) ||
+            !Number.isFinite(salesBonus) ||
+            !Number.isFinite(checkList)
+        ) {
+            return NextResponse.json({ error: 'Invalid numeric values' }, { status: 400 });
         }
 
         // Check if record exists for this employee on this day
@@ -90,10 +112,10 @@ export async function POST(request: Request) {
 
         if (existing) {
             const newData = {
-                qualityScore: parseFloat(json.qualityScore || 0),
-                errorsCount: parseInt(json.errorsCount || 0),
-                salesBonus: parseFloat(json.salesBonus || 0),
-                checkList: parseFloat(json.checkList || 0),
+                qualityScore,
+                errorsCount,
+                salesBonus,
+                checkList,
             };
             const diff = calculateDiff(existing, newData);
 
@@ -114,15 +136,15 @@ export async function POST(request: Request) {
                 data: {
                     date: json.date,
                     employeeId: json.employeeId,
-                    qualityScore: parseFloat(json.qualityScore || 0),
-                    errorsCount: parseInt(json.errorsCount || 0),
-                    salesBonus: parseFloat(json.salesBonus || 0),
-                    checkList: parseFloat(json.checkList || 0),
+                    qualityScore,
+                    errorsCount,
+                    salesBonus,
+                    checkList,
                     createdBy: session.employee.name
                 },
             });
             await logAudit('KPI', created.id, 'CREATE', {
-                qualityScore: json.qualityScore, errorsCount: json.errorsCount, salesBonus: json.salesBonus
+                qualityScore, errorsCount, salesBonus
             }, session);
             return NextResponse.json(created);
         }

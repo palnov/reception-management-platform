@@ -10,9 +10,10 @@
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
     "test:employee-coefficient": "node scripts/employee-max-coefficient.test.mjs",
+    "test:payroll": "node scripts/payroll.test.mjs",
     "smoke": "node scripts/smoke-check.js",
     "migrate:passwords": "node scripts/migrate-legacy-passwords.js",
-    "check": "npm run lint && npm run typecheck && npm run test:employee-coefficient && npm run smoke"
+    "check": "npm run lint && npm run typecheck && npm run test:payroll && npm run test:employee-coefficient && npm run smoke"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",

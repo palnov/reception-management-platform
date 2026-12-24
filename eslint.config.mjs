@@ -20,6 +20,10 @@ const eslintConfig = defineConfig([
     "prisma/*.js",
     "scripts/**",
     "*.json",
+    "graphify-out/**",
+    ".codegraph/**",
+    ".superpowers/**",
+    ".claude/**",
   ]),
 ]);
 

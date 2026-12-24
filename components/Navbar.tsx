@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter, usePathname } from 'next/navigation';
 import { Users, Calendar, BarChart3, ShoppingCart, FileCheck, LogOut, User as UserIcon, Database, Menu, X } from 'lucide-react';
 import { APP_NAME } from '@/lib/constants';
+import { getEmployeeRoleLabel } from '@/lib/employee-roles';
 
 interface User {
     id: string;
@@ -13,17 +14,22 @@ interface User {
 }
 
 export function Navbar({ initialUser }: { initialUser: User | null }) {
-    const [signedOut, setSignedOut] = useState(false);
+    const [isLoggingOut, setIsLoggingOut] = useState(false);
     const [isMenuOpen, setIsMenuOpen] = useState(false);
     const router = useRouter();
     const pathname = usePathname();
-    const user = signedOut ? null : initialUser;
+    const user = isLoggingOut ? null : initialUser;
 
     async function handleLogout() {
-        await fetch('/api/auth/logout', { method: 'POST' });
-        setSignedOut(true);
-        router.push('/login');
-        router.refresh();
+        setIsLoggingOut(true);
+        setIsMenuOpen(false);
+        try {
+            await fetch('/api/auth/logout', { method: 'POST' });
+            router.push('/login');
+            router.refresh();
+        } finally {
+            setIsLoggingOut(false);
+        }
     }
 
     if (pathname === '/login') return null;
@@ -68,7 +74,7 @@ export function Navbar({ initialUser }: { initialUser: User | null }) {
                             <div className="flex flex-col items-end">
                                 <span className="text-sm font-bold text-zinc-900">{user.name}</span>
                                 <span className="text-[10px] uppercase tracking-wider text-zinc-400 font-bold">
-                                    {user.role === 'MANAGER' ? 'Руководитель' : user.role === 'SENIOR' ? 'Старший смены' : 'Администратор'}
+                                    {getEmployeeRoleLabel(user.role)}
                                 </span>
                             </div>
                             <button
@@ -108,13 +114,13 @@ export function Navbar({ initialUser }: { initialUser: User | null }) {
                                 <div className="flex flex-col">
                                     <span className="font-bold text-zinc-900">{user.name}</span>
                                     <span className="text-xs text-zinc-500">
-                                        {user.role === 'MANAGER' ? 'Руководитель' : user.role === 'SENIOR' ? 'Старший смены' : 'Администратор'}
+                                        {getEmployeeRoleLabel(user.role)}
                                     </span>
                                 </div>
                             </div>
                         )}
-                        
-                        <div className="grid grid-cols-1 gap-2">
+
+                        <div className="grid grid-cols-1 gap-2" onClick={() => setIsMenuOpen(false)}>
                             <Link href="/schedule" className={`flex items-center gap-3 p-4 rounded-xl font-bold transition-all ${pathname === '/schedule' ? 'bg-blue-50 text-blue-600' : 'text-zinc-600 active:bg-zinc-100'}`}>
                                 <Calendar className="w-5 h-5" /> График
                             </Link>
@@ -147,7 +153,7 @@ export function Navbar({ initialUser }: { initialUser: User | null }) {
                                 <LogOut className="w-5 h-5" /> Выйти из аккаунта
                             </button>
                         ) : (
-                            <Link href="/login" className="flex items-center justify-center p-4 rounded-xl font-bold bg-blue-600 text-white mt-auto"> Войти </Link>
+                            <Link href="/login" onClick={() => setIsMenuOpen(false)} className="flex items-center justify-center p-4 rounded-xl font-bold bg-blue-600 text-white mt-auto"> Войти </Link>
                         )}
                     </div>
                 </div>

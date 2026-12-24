@@ -117,7 +117,20 @@ export default function SchedulePage({ initialMonth, initialData }: ScheduleClie
     const overviewRequestIdRef = useRef(0);
     const currentMonthKey = format(currentMonth, 'yyyy-MM');
     const currentMonthKeyRef = useRef(currentMonthKey);
-    currentMonthKeyRef.current = currentMonthKey;
+    const isDraggingRef = useRef(false);
+    const isFillingRef = useRef(false);
+
+    useEffect(() => {
+        currentMonthKeyRef.current = currentMonthKey;
+    }, [currentMonthKey]);
+
+    useEffect(() => {
+        isDraggingRef.current = isDragging;
+    }, [isDragging]);
+
+    useEffect(() => {
+        isFillingRef.current = isFilling;
+    }, [isFilling]);
 
     const [userData, setUserData] = useState<CurrentUser | null>(
         initialDataMatchesMonth ? initialData.currentUser : null
@@ -452,39 +465,35 @@ export default function SchedulePage({ initialMonth, initialData }: ScheduleClie
     const handleDragEnd = useCallback((event: DragEndEvent) => {
         const { active, over } = event;
 
-        if (over && active.id !== over.id) {
-            setEmployees((items) => {
-                const oldIndex = items.findIndex((item) => item.id === active.id);
-                const newIndex = items.findIndex((item) => item.id === over.id);
+        if (!over || active.id === over.id) return;
 
-                if (oldIndex === -1 || newIndex === -1) return items;
+        const oldIndex = employees.findIndex((item) => item.id === active.id);
+        const newIndex = employees.findIndex((item) => item.id === over.id);
+        if (oldIndex === -1 || newIndex === -1) return;
 
-                const newArray = arrayMove(items, oldIndex, newIndex);
+        const newArray = arrayMove(employees, oldIndex, newIndex);
+        setEmployees(newArray);
 
-                // Sync with database
-                const updatedEmployees = newArray.map((emp, i) => ({
-                    id: emp.id,
-                    sortOrder: i
-                }));
+        const updatedEmployees = newArray.map((emp, i) => ({
+            id: emp.id,
+            sortOrder: i
+        }));
 
-                invalidateAllOverviewCache();
-                fetch('/api/employees', {
-                    method: 'PATCH',
-                    body: JSON.stringify({ employees: updatedEmployees })
-                }).then((res) => {
-                    if (!res.ok) {
-                        showFeedback('error', 'Не удалось сохранить порядок сотрудников.');
-                        void loadOverview(currentMonth, true);
-                    }
-                }).catch(() => {
-                    showFeedback('error', 'Не удалось сохранить порядок сотрудников.');
-                    void loadOverview(currentMonth, true);
-                });
-
-                return newArray;
-            });
-        }
-    }, [currentMonth, invalidateAllOverviewCache, loadOverview, showFeedback]);
+        invalidateAllOverviewCache();
+        fetch('/api/employees', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ employees: updatedEmployees })
+        }).then((res) => {
+            if (!res.ok) {
+                showFeedback('error', 'Не удалось сохранить порядок сотрудников.');
+                void loadOverview(currentMonth, true);
+            }
+        }).catch(() => {
+            showFeedback('error', 'Не удалось сохранить порядок сотрудников.');
+            void loadOverview(currentMonth, true);
+        });
+    }, [employees, currentMonth, invalidateAllOverviewCache, loadOverview, showFeedback]);
 
     const openModal = useCallback((date: Date, empId: string, existingShift?: Shift) => {
         const emp = employees.find(e => e.id === empId);
@@ -708,14 +717,16 @@ export default function SchedulePage({ initialMonth, initialData }: ScheduleClie
             end: { empId, date }
         });
         lastSelectionEndRef.current = { empId, date };
+        isDraggingRef.current = true;
+        isFillingRef.current = false;
         setIsDragging(true);
         setIsFilling(false);
         setHandleCell(null);
     }, [shiftsByEmployee, employees, userData, openModal, canEditEmployeeShift]);
 
     const handleMouseEnter = useCallback((empId: string, date: string) => {
-        if (!isDragging && !isFilling) return;
-        if ((!isManager && !isSenior) && isDragging) return; // Prevent extending selection for admins/seniors
+        if (!isDraggingRef.current && !isFillingRef.current) return;
+        if ((!isManager && !isSenior) && isDraggingRef.current) return; // Prevent extending selection for admins/seniors
         const employee = employees.find(emp => emp.id === empId);
         const targetShift = shiftsByEmployee[empId]?.[date];
         if (!canEditEmployeeShift(employee, targetShift)) return;
@@ -723,7 +734,7 @@ export default function SchedulePage({ initialMonth, initialData }: ScheduleClie
         if (lastEnd?.empId === empId && lastEnd.date === date) return;
         lastSelectionEndRef.current = { empId, date };
         setSelection(prev => prev ? { ...prev, end: { empId, date } } : null);
-    }, [isDragging, isFilling, isManager, isSenior, employees, shiftsByEmployee, canEditEmployeeShift]);
+    }, [isManager, isSenior, employees, shiftsByEmployee, canEditEmployeeShift]);
 
     const handleMouseUp = useCallback(async () => {
         if (!isDragging && !isFilling) {
@@ -985,10 +996,14 @@ export default function SchedulePage({ initialMonth, initialData }: ScheduleClie
 
     const handleHandleHover = useCallback((empId: string | null, dateKey: string | null) => {
         if (!isManager && !isSenior) return; // Non-managers/seniors don't see the drag handle
-        if (!isDragging && !isFilling) {
-            setHandleCell(empId && dateKey ? { empId, dateKey } : null);
+        if (!isDraggingRef.current && !isFillingRef.current) {
+            setHandleCell(prev => {
+                if (!empId || !dateKey) return prev === null ? prev : null;
+                if (prev?.empId === empId && prev.dateKey === dateKey) return prev;
+                return { empId, dateKey };
+            });
         }
-    }, [isDragging, isFilling, isManager, isSenior]);
+    }, [isManager, isSenior]);
 
     const handleHandleMouseDown = useCallback((e: React.MouseEvent) => {
         e.stopPropagation();
@@ -1006,6 +1021,7 @@ export default function SchedulePage({ initialMonth, initialData }: ScheduleClie
                     end: { empId: currentHandleCell.empId, date: currentHandleCell.dateKey }
                 });
                 lastSelectionEndRef.current = { empId: currentHandleCell.empId, date: currentHandleCell.dateKey };
+                isFillingRef.current = true;
                 setIsFilling(true);
                 setFillSource(bounds);
                 setHandleCell(null);

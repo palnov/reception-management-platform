@@ -134,7 +134,7 @@ export default function DataPage() {
                 const res = await fetch('/api/reports/batch-zip', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ date, type: reportType, employeeIds: employees.map(e => e.id) })
+                    body: JSON.stringify({ date, type: reportType, employeeIds: exportEmployees.map(e => e.id) })
                 });
 
                 if (!res.ok) throw new Error('Batch export failed');
@@ -180,7 +180,7 @@ export default function DataPage() {
             const a = document.createElement('a');
             a.href = url;
             const empName = selectedEmployee.name;
-            a.download = `${personalReportFilePrefix}_${empName.replace(/\\s+/g, '_')}_${exportDate}.xlsx`;
+            a.download = `${personalReportFilePrefix}_${empName.replace(/\s+/g, '_')}_${exportDate}.xlsx`;
             a.click();
             window.URL.revokeObjectURL(url);
             setOperationStatus({ type: 'success', message: 'Индивидуальный отчет сформирован и скачан.' });
