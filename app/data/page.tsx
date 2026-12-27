@@ -8,6 +8,7 @@ import { InlineStatus } from '@/components/InlineStatus';
 import { ConfirmPanel } from '@/components/ConfirmPanel';
 import { getEmployeeDisplayName, isEmployeeDismissed } from '@/lib/employee-status';
 import { ReportMonthPicker } from './ReportMonthPicker';
+import { PayslipExportStudio } from './PayslipExportStudio';
 import styles from './export-select.module.css';
 
 type CurrentUser = {
@@ -286,6 +287,7 @@ export default function DataPage() {
 
                 <section className="rounded-[1.75rem] border border-zinc-200/80 bg-white/95 p-5 shadow-[0_24px_70px_-45px_rgba(15,23,42,0.55)] sm:p-7">
                 {activeTab === 'export' ? (
+                    <div>
                     <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_19.5rem] xl:gap-11">
                         <div className="min-w-0">
                             <h2 className="text-xl font-black text-zinc-950 sm:text-2xl">Сформировать отчет</h2>
@@ -375,6 +377,14 @@ export default function DataPage() {
                                 <p className="mt-2 text-center text-xs text-zinc-500">По всем сотрудникам</p>
                             </div>
                         </div>
+                    </div>
+                    {reportType === 'SALARY_SLIP' && (
+                        <PayslipExportStudio
+                            month={exportDate}
+                            includeDismissed={showDismissedEmployees}
+                            onStatus={setOperationStatus}
+                        />
+                    )}
                     </div>
                 ) : (
                     <div className="space-y-8">

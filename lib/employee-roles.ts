@@ -14,10 +14,32 @@ export const COEFFICIENT_STEP = 0.1;
 
 export const EMPLOYEE_ROLE_LABELS: Record<string, string> = {
     [EMPLOYEE_ROLES.ADMIN]: 'Администратор',
-    [EMPLOYEE_ROLES.SENIOR]: 'Старший смены',
+    [EMPLOYEE_ROLES.SENIOR]: 'Старший администратор',
     [EMPLOYEE_ROLES.MANAGER]: 'Руководитель',
     [EMPLOYEE_ROLES.HOSPITALIZATION_MANAGER]: 'Менеджер по госпитализации',
 };
+
+const HISTORICAL_EMPLOYEE_NAMES: Array<{ currentName: string; previousName: string; changedOnMonth: string }> = [
+    {
+        currentName: 'Аникеева Екатерина',
+        previousName: 'Воробьёва Екатерина',
+        changedOnMonth: '2026-07',
+    },
+];
+
+export function getEmployeeNameForMonth(name: string, monthStr: string): string {
+    const normalized = name.trim();
+    const match = HISTORICAL_EMPLOYEE_NAMES.find(
+        (entry) => entry.currentName === normalized && monthStr < entry.changedOnMonth
+    );
+    return match ? match.previousName : name;
+}
+
+export function getEmployeePayslipPosition(role: string | null | undefined): string {
+    if (role === EMPLOYEE_ROLES.ADMIN) return 'Администратор регистратуры';
+    if (role === EMPLOYEE_ROLES.SENIOR) return 'Старший администратор';
+    return getEmployeeRoleLabel(role);
+}
 
 type EmployeeCoefficientSource = {
     role?: string | null;

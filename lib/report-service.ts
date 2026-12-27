@@ -6,9 +6,17 @@ import JSZip from 'jszip';
 import type { Prisma } from '@prisma/client';
 import { shouldIncludeActingLeadBonus } from '@/lib/acting-lead-policy';
 import { buildDetailizationWorkbook } from '@/lib/report-detailization';
-import { getEmployeeRoleLabel } from '@/lib/employee-roles';
+import { getEmployeeNameForMonth } from '@/lib/employee-roles';
 import { calculateEmployeePayroll } from '@/lib/payroll';
-import { ARCHIVE_WORK_REPORT_LABEL } from './report-labels';
+import {
+    applyExportTemplateToPayslip,
+    buildPayslipFromPayroll,
+    DEFAULT_EXPORT_TEMPLATE_CONFIG,
+    recalculatePayslipTotals,
+    type ExportTemplateConfig,
+    type PayslipDocumentData,
+} from '@/lib/payslip-builder';
+import { getDefaultExportTemplate, getPayslipSnapshot } from '@/lib/payroll-snapshots';
 
 type EmployeeWithHistory = Prisma.EmployeeGetPayload<{
     include: { salaryHistory: true; roleHistory: true };
@@ -691,13 +699,168 @@ export class ReportService {
         return workbook;
     }
 
-    static async generateSalarySlipWorkbook(date: string, employeeId: string): Promise<ExcelJS.Workbook> {
+    static buildSalarySlipWorkbookFromDocument(
+        doc: PayslipDocumentData,
+        config: ExportTemplateConfig = DEFAULT_EXPORT_TEMPLATE_CONFIG
+    ): ExcelJS.Workbook {
         const workbook = new ExcelJS.Workbook();
+        const startDate = startOfMonth(parseISO(`${doc.month}-01`));
+        const monthYearRu = format(startDate, 'LLLL yyyy', { locale: ru }).toUpperCase();
+
+        const resolvedDoc = applyExportTemplateToPayslip(doc, config);
+        const totals = recalculatePayslipTotals(resolvedDoc.items, config.includeHiddenInTotal);
+        const headerAmount = config.headerTotalMode === 'net' ? totals.toPay : totals.totalAccrued;
+        const visibleItems = resolvedDoc.items.filter((item) => item.visible);
+
+        const worksheet = workbook.addWorksheet('Расчетный лист');
+
+        // === STYLES ===
+        const borderThin = { top: { style: 'thin' }, left: { style: 'thin' }, bottom: { style: 'thin' }, right: { style: 'thin' } } as ExcelJS.Borders;
+        const fontA8 = { size: 8, name: 'Arial' } as Partial<ExcelJS.Font>;
+        const fontA8b = { bold: true, size: 8, name: 'Arial' } as Partial<ExcelJS.Font>;
+        const fontA9 = { size: 9, name: 'Arial' } as Partial<ExcelJS.Font>;
+        const fontA9b = { bold: true, size: 9, name: 'Arial' } as Partial<ExcelJS.Font>;
+        const fontA10b = { bold: true, size: 10, name: 'Arial' } as Partial<ExcelJS.Font>;
+        const fontA11b = { bold: true, size: 11, name: 'Arial' } as Partial<ExcelJS.Font>;
+        const wrapTop = { vertical: 'top', wrapText: true } as Partial<ExcelJS.Alignment>;
+        const centerMid = { horizontal: 'center', vertical: 'middle' } as Partial<ExcelJS.Alignment>;
+        const centerTop = { horizontal: 'center', vertical: 'top' } as Partial<ExcelJS.Alignment>;
+        const centerTopWrap = { horizontal: 'center', vertical: 'top', wrapText: true } as Partial<ExcelJS.Alignment>;
+        const leftTop = { horizontal: 'left', vertical: 'top' } as Partial<ExcelJS.Alignment>;
+        const leftTopWrap = { horizontal: 'left', vertical: 'top', wrapText: true } as Partial<ExcelJS.Alignment>;
+        const rightMid = { horizontal: 'right', vertical: 'middle' } as Partial<ExcelJS.Alignment>;
+        const rightTop = { horizontal: 'right', vertical: 'top' } as Partial<ExcelJS.Alignment>;
+
+        const colWidths = [3.5, 3.5, 3.5, 3.5, 3.5, 3.5, 7.66, 7.16, 6.16, 4.83, 5.16, 5.83];
+        worksheet.columns = colWidths.map(w => ({ width: w }));
+
+        const sc = (addr: string, val: ExcelJS.CellValue, font: Partial<ExcelJS.Font>, align: Partial<ExcelJS.Alignment>, border = false) => {
+            const c = worksheet.getCell(addr);
+            c.value = val;
+            c.font = font as ExcelJS.Font;
+            c.alignment = align as ExcelJS.Alignment;
+            if (border) c.border = borderThin;
+        };
+
+        // === ROW 1: Organization ===
+        worksheet.getRow(1).height = 24.95;
+        worksheet.mergeCells('A1:L1');
+        sc('A1', 'Организация: Первый ДМЦ', fontA11b, centerTop);
+
+        // === ROW 2: Title ===
+        worksheet.getRow(2).height = 12;
+        worksheet.mergeCells('A2:L2');
+        sc('A2', `РАСЧЕТНЫЙ ЛИСТОК ЗА ${monthYearRu}`, fontA9, { horizontal: 'center' } as Partial<ExcelJS.Alignment>);
+
+        // === ROW 3: FIO + Pay ===
+        worksheet.getRow(3).height = 32;
+        worksheet.mergeCells('A3:B3');
+        sc('A3', 'ФИО:', fontA9b, { ...leftTop, vertical: 'middle' });
+        worksheet.mergeCells('C3:H3');
+        sc('C3', resolvedDoc.employeeName, fontA9b, { ...leftTopWrap, vertical: 'middle' });
+
+        worksheet.mergeCells('I3:J3');
+        sc('I3', 'К выплате:', fontA9b, centerMid);
+        worksheet.mergeCells('K3:L3');
+        sc('K3', headerAmount, fontA9b, rightMid);
+
+        // === ROW 4: Position ===
+        worksheet.getRow(4).height = 24;
+        sc('A4', 'Должность:', fontA8, { vertical: 'top' } as Partial<ExcelJS.Alignment>);
+        worksheet.mergeCells('E4:L4');
+        sc('E4', resolvedDoc.employeePosition, fontA8, { vertical: 'top', wrapText: true } as Partial<ExcelJS.Alignment>);
+
+        // === ROW 5: Department ===
+        worksheet.getRow(5).height = 24;
+        sc('A5', 'Подразделение:', fontA8, { vertical: 'top' } as Partial<ExcelJS.Alignment>);
+        worksheet.mergeCells('E5:L5');
+        sc('E5', resolvedDoc.employeeBranch || 'Информационно-аналитический отдел поликлиники', fontA8, { vertical: 'top', wrapText: true } as Partial<ExcelJS.Alignment>);
+
+        // === ROW 6: Salary ===
+        worksheet.getRow(6).height = 15.75;
+        worksheet.mergeCells('A6:D6');
+        sc('A6', 'Оклад', fontA8, leftTop);
+        worksheet.mergeCells('E6:G6');
+        sc('E6', resolvedDoc.baseSalary, fontA8, { ...leftTop, wrapText: true } as Partial<ExcelJS.Alignment>);
+
+        // === ROW 7: Section label ===
+        worksheet.getRow(7).height = 15.75;
+        worksheet.mergeCells('A7:L7');
+        sc('A7', 'Состав начислений', fontA8b, { vertical: 'top' } as Partial<ExcelJS.Alignment>);
+
+        // === ROW 8-9: Header ===
+        worksheet.getRow(8).height = 11.25;
+        worksheet.getRow(9).height = 11.25;
+        worksheet.mergeCells('A8:G9');
+        sc('A8', 'Вид', fontA8b, leftTop, true);
+        worksheet.mergeCells('H8:J9');
+        sc('H8', 'Расчетная база', fontA8b, centerTopWrap, true);
+        worksheet.mergeCells('K8:L9');
+        sc('K8', 'Начислено (руб.)', fontA8b, centerTopWrap, true);
+
+        let currentRow = 10;
+        for (const item of visibleItems) {
+            worksheet.getRow(currentRow).height = 33.75;
+            worksheet.mergeCells(`A${currentRow}:G${currentRow}`);
+            worksheet.mergeCells(`H${currentRow}:J${currentRow}`);
+            worksheet.mergeCells(`K${currentRow}:L${currentRow}`);
+            sc(`A${currentRow}`, item.label, fontA8, wrapTop, true);
+            sc(`H${currentRow}`, item.baseText, fontA8, centerMid, true);
+            sc(`K${currentRow}`, item.amount, fontA8, centerMid, true);
+            currentRow += 1;
+        }
+
+        // Totals row
+        const totalRow = currentRow;
+        worksheet.getRow(totalRow).height = 15;
+        worksheet.mergeCells(`A${totalRow}:G${totalRow}`);
+        worksheet.mergeCells(`H${totalRow}:J${totalRow}`);
+        worksheet.mergeCells(`K${totalRow}:L${totalRow}`);
+        sc(`A${totalRow}`, 'Всего начислено', fontA10b, { horizontal: 'left' } as Partial<ExcelJS.Alignment>, true);
+        sc(`H${totalRow}`, format(startDate, 'yyyy-MM-dd'), fontA10b, rightTop, true);
+        sc(`K${totalRow}`, totals.totalAccrued, fontA10b, rightTop, true);
+
+        const sig1Row = totalRow + 2;
+        const sig2Row = totalRow + 3;
+        for (const [row, label] of [[sig1Row, 'Утверждено (руководитель службы заботы)'], [sig2Row, 'Сотрудник']] as const) {
+            worksheet.getRow(row).height = 20;
+            worksheet.mergeCells(row, 1, row, 8);
+            sc('A' + row, label, fontA9, { ...leftTopWrap, vertical: 'middle' });
+            for (let column = 9; column <= 12; column++) {
+                worksheet.getCell(row, column).border = { bottom: { style: 'thin' } };
+            }
+        }
+
+        return workbook;
+    }
+
+    static async generateSalarySlipWorkbook(
+        date: string,
+        employeeId: string,
+        options?: {
+            templateConfig?: ExportTemplateConfig;
+            overrideDocument?: PayslipDocumentData;
+            ignoreSnapshot?: boolean;
+        }
+    ): Promise<ExcelJS.Workbook> {
         const dateObj = parseISO(date);
         const startDate = startOfMonth(dateObj);
         const endDate = endOfMonth(dateObj);
         const monthStr = format(startDate, 'yyyy-MM');
-        const monthYearRu = format(startDate, 'LLLL yyyy', { locale: ru }).toUpperCase();
+
+        const templateConfig =
+            options?.templateConfig ?? (await getDefaultExportTemplate('SALARY_SLIP')).config;
+
+        if (options?.overrideDocument) {
+            return this.buildSalarySlipWorkbookFromDocument(options.overrideDocument, templateConfig);
+        }
+
+        if (!options?.ignoreSnapshot) {
+            const snapshot = await getPayslipSnapshot(monthStr, employeeId);
+            if (snapshot) {
+                return this.buildSalarySlipWorkbookFromDocument(snapshot, templateConfig);
+            }
+        }
 
         const employee = await prisma.employee.findUnique({
             where: { id: employeeId },
@@ -758,139 +921,15 @@ export class ReportService {
             dailyChecklists,
         });
 
-        const worksheet = workbook.addWorksheet('Расчетный лист');
+        const doc = buildPayslipFromPayroll({
+            payroll,
+            month: monthStr,
+            monthNorm,
+            branch: resolvedEmployee.branch,
+            additionalEntryMode: templateConfig.additionalEntryMode,
+        });
 
-        // === STYLES ===
-        const borderThin = { top: { style: 'thin' }, left: { style: 'thin' }, bottom: { style: 'thin' }, right: { style: 'thin' } } as ExcelJS.Borders;
-        const fontA8 = { size: 8, name: 'Arial' } as Partial<ExcelJS.Font>;
-        const fontA8b = { bold: true, size: 8, name: 'Arial' } as Partial<ExcelJS.Font>;
-        const fontA9 = { size: 9, name: 'Arial' } as Partial<ExcelJS.Font>;
-        const fontA9b = { bold: true, size: 9, name: 'Arial' } as Partial<ExcelJS.Font>;
-        const fontA10b = { bold: true, size: 10, name: 'Arial' } as Partial<ExcelJS.Font>;
-        const fontA11b = { bold: true, size: 11, name: 'Arial' } as Partial<ExcelJS.Font>;
-        const wrapTop = { vertical: 'top', wrapText: true } as Partial<ExcelJS.Alignment>;
-        const centerMid = { horizontal: 'center', vertical: 'middle' } as Partial<ExcelJS.Alignment>;
-        const centerTop = { horizontal: 'center', vertical: 'top' } as Partial<ExcelJS.Alignment>;
-        const centerTopWrap = { horizontal: 'center', vertical: 'top', wrapText: true } as Partial<ExcelJS.Alignment>;
-        const leftTop = { horizontal: 'left', vertical: 'top' } as Partial<ExcelJS.Alignment>;
-        const leftTopWrap = { horizontal: 'left', vertical: 'top', wrapText: true } as Partial<ExcelJS.Alignment>;
-        const rightMid = { horizontal: 'right', vertical: 'middle' } as Partial<ExcelJS.Alignment>;
-        const rightTop = { horizontal: 'right', vertical: 'top' } as Partial<ExcelJS.Alignment>;
-
-        const colWidths = [3.5, 3.5, 3.5, 3.5, 3.5, 3.5, 7.66, 7.16, 6.16, 4.83, 5.16, 5.83];
-        worksheet.columns = colWidths.map(w => ({ width: w }));
-
-        // Helper to style a merged range's master cell
-        const sc = (addr: string, val: ExcelJS.CellValue, font: Partial<ExcelJS.Font>, align: Partial<ExcelJS.Alignment>, border = false) => {
-            const c = worksheet.getCell(addr);
-            c.value = val;
-            c.font = font as ExcelJS.Font;
-            c.alignment = align as ExcelJS.Alignment;
-            if (border) c.border = borderThin;
-        };
-
-        // === ROW 1: Organization ===
-        worksheet.getRow(1).height = 24.95;
-        worksheet.mergeCells('A1:L1');
-        sc('A1', 'Организация: Первый ДМЦ', fontA11b, centerTop);
-
-        // === ROW 2: Title ===
-        worksheet.getRow(2).height = 12;
-        worksheet.mergeCells('A2:L2');
-        sc('A2', `РАСЧЕТНЫЙ ЛИСТОК ЗА ${monthYearRu}`, fontA9, { horizontal: 'center' } as Partial<ExcelJS.Alignment>);
-
-        // === ROW 3: FIO + Pay ===
-        worksheet.getRow(3).height = 32;
-        worksheet.mergeCells('A3:B3');
-        sc('A3', 'ФИО:', fontA9b, { ...leftTop, vertical: 'middle' });
-        worksheet.mergeCells('C3:H3');
-        sc('C3', resolvedEmployee.name, fontA9b, { ...leftTopWrap, vertical: 'middle' });
-
-        worksheet.mergeCells('I3:J3');
-        sc('I3', 'К выплате:', fontA9b, centerMid);
-        worksheet.mergeCells('K3:L3');
-        sc('K3', payroll.totalAccrued, fontA9b, rightMid);
-
-        // === ROW 4: Position ===
-        worksheet.getRow(4).height = 24;
-        sc('A4', 'Должность:', fontA8, { vertical: 'top' } as Partial<ExcelJS.Alignment>);
-        worksheet.mergeCells('E4:L4');
-        sc('E4', resolvedEmployee.role === 'ADMIN' ? 'Администратор регистратуры' : getEmployeeRoleLabel(resolvedEmployee.role), fontA8, { vertical: 'top', wrapText: true } as Partial<ExcelJS.Alignment>);
-
-        // === ROW 5: Department ===
-        worksheet.getRow(5).height = 24;
-        sc('A5', 'Подразделение:', fontA8, { vertical: 'top' } as Partial<ExcelJS.Alignment>);
-        worksheet.mergeCells('E5:L5');
-        sc('E5', resolvedEmployee.branch || 'Информационно-аналитический отдел поликлиники', fontA8, { vertical: 'top', wrapText: true } as Partial<ExcelJS.Alignment>);
-
-        // === ROW 6: Salary ===
-        worksheet.getRow(6).height = 15.75;
-        worksheet.mergeCells('A6:D6');
-        sc('A6', 'Оклад', fontA8, leftTop);
-        worksheet.mergeCells('E6:G6');
-        sc('E6', payroll.baseSalary, fontA8, { ...leftTop, wrapText: true } as Partial<ExcelJS.Alignment>);
-
-        // === ROW 7: Section label ===
-        worksheet.getRow(7).height = 15.75;
-        worksheet.mergeCells('A7:L7');
-        sc('A7', 'Состав начислений', fontA8b, { vertical: 'top' } as Partial<ExcelJS.Alignment>);
-
-        // ==========================
-        // SECTION 1: Accruals Table
-        // ==========================
-        // Row 8-9: Header (2-row high merged)
-        worksheet.getRow(8).height = 11.25;
-        worksheet.getRow(9).height = 11.25;
-        worksheet.mergeCells('A8:G9');
-        sc('A8', 'Вид', fontA8b, leftTop, true);
-        worksheet.mergeCells('H8:J9');
-        sc('H8', 'Расчетная база', fontA8b, centerTopWrap, true);
-        worksheet.mergeCells('K8:L9');
-        sc('K8', 'Начислено (руб.)', fontA8b, centerTopWrap, true);
-
-        // Data rows helper for section 1
-        const addSec1Row = (rowNum: number, label: string, base: string, accrued: number) => {
-            worksheet.getRow(rowNum).height = 33.75;
-            worksheet.mergeCells(`A${rowNum}:G${rowNum}`);
-            worksheet.mergeCells(`H${rowNum}:J${rowNum}`);
-            worksheet.mergeCells(`K${rowNum}:L${rowNum}`);
-            sc(`A${rowNum}`, label, fontA8, wrapTop, true);
-            sc(`H${rowNum}`, base, fontA8, centerMid, true);
-            sc(`K${rowNum}`, accrued, fontA8, centerMid, true);
-        };
-
-        addSec1Row(10, 'Оклад по дням', `${payroll.daysWorked} дней`, Math.round(payroll.basePay));
-        addSec1Row(11, 'Доплата за интенсивность работы', `${payroll.daysWorked} дней`, Math.round(payroll.coeffBonus));
-        addSec1Row(12, 'Чек-лист', `Выполнение ${payroll.calcChecklist.toFixed(0)}%`, payroll.checklistBonus);
-        addSec1Row(13, 'Качество оформления карт', `Выполнение ${payroll.avgQuality.toFixed(0)}%`, payroll.qualityBonus);
-        addSec1Row(14, '% от продаж', `${payroll.salesTotal}`, payroll.salesBonus);
-        addSec1Row(15, 'Открытие/закрытие центра', `${payroll.closingDays} дней`, payroll.closingBonuses);
-        addSec1Row(16, ARCHIVE_WORK_REPORT_LABEL, `${payroll.dayOffHours} часов`, Math.round(payroll.dayOffPay));
-        addSec1Row(17, 'Оформление ЭЛН', `${payroll.sickLeaveOpening} открытия, ${payroll.sickLeaveClosing} закрытий`, payroll.sickLeaveBonus);
-        addSec1Row(18, 'Доплата за обучение стажёра', `${payroll.traineeDays} дня`, payroll.traineeBonus);
-        addSec1Row(19, 'Доплата за создание новых карт пациентов', `${payroll.cardCreation} штуки`, payroll.cardBonus);
-        addSec1Row(20, 'Доплата за стаж работы', `${payroll.seniorityPercent}% от оклада`, payroll.seniorityBonus);
-        addSec1Row(21, 'Дозапись', `${payroll.additionalEntryCount} шт.`, payroll.additionalEntryBonus);
-
-        // Row 22: Totals
-        worksheet.getRow(22).height = 15;
-        worksheet.mergeCells('A22:G22');
-        worksheet.mergeCells('H22:J22');
-        worksheet.mergeCells('K22:L22');
-        sc('A22', 'Всего начислено', fontA10b, { horizontal: 'left' } as Partial<ExcelJS.Alignment>, true);
-        sc('H22', format(startDate, 'yyyy-MM-dd'), fontA10b, rightTop, true);
-        sc('K22', payroll.totalAccrued, fontA10b, rightTop, true);
-
-        for (const [row, label] of [[24, 'Утверждено (руководитель службы заботы)'], [25, 'Сотрудник']] as const) {
-            worksheet.getRow(row).height = 20;
-            worksheet.mergeCells(row, 1, row, 8);
-            sc('A' + row, label, fontA9, { ...leftTopWrap, vertical: 'middle' });
-            for (let column = 9; column <= 12; column++) {
-                worksheet.getCell(row, column).border = { bottom: { style: 'thin' } };
-            }
-        }
-
-        return workbook;
+        return this.buildSalarySlipWorkbookFromDocument(doc, templateConfig);
     }
 
     static async generateDetailizationWorkbook(date: string, employeeId: string): Promise<ExcelJS.Workbook> {
@@ -959,7 +998,7 @@ export class ReportService {
         });
 
         return await buildDetailizationWorkbook({
-            employeeName: resolvedEmployee.name,
+            employeeName: getEmployeeNameForMonth(resolvedEmployee.name, monthStr),
             reportDate: startDate,
             intensityDays: payroll.daysWorked,
             intensityBonus: Math.round(payroll.coeffBonus),
@@ -1007,7 +1046,7 @@ export class ReportService {
         for (const emp of employees) {
             const workbook = await this.generateSalarySlipWorkbook(date, emp.id);
             const buffer = await workbook.xlsx.writeBuffer();
-            const fileName = `${emp.name.replace(/\s+/g, '_')}_${folderName}.xlsx`;
+            const fileName = `${getEmployeeNameForMonth(emp.name, folderName).replace(/\s+/g, '_')}_${folderName}.xlsx`;
             zip.file(fileName, buffer);
         }
 

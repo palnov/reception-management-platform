@@ -196,7 +196,10 @@ export function calculateEmployeePayroll(input: PayrollCalculationInput): Payrol
         promotionSales.reduce((sum, s) => sum + s.bonus, 0);
     const salesBonus = Math.round(salesBonusRaw);
 
-    const seniority = calculateSeniorityBonus(employee, baseSalary, periodEnd);
+    const isDismissedBeforeMonth = Boolean(dismissalDate && dismissalDate < `${monthStr}-01`);
+    const seniority = isDismissedBeforeMonth && daysWorked === 0 && dayOffHours === 0
+        ? { months: 0, percent: 0, bonus: 0 }
+        : calculateSeniorityBonus(employee, baseSalary, periodEnd);
     const seniorityMonths = seniority.months;
     const seniorityPercent = seniority.percent;
     const seniorityBonus = seniority.bonus;
@@ -226,7 +229,7 @@ export function calculateEmployeePayroll(input: PayrollCalculationInput): Payrol
         checklistBonus = PAYROLL_RATES.CHECKLIST_MID_BONUS;
     }
 
-    let avgQuality = 100;
+    let avgQuality = employee.role === 'HOSPITALIZATION_MANAGER' ? 0 : 100;
     if (registrationKpis.length > 0) {
         const totalObtained = registrationKpis.reduce((sum, r) => sum + r.totalScore, 0);
         const totalMax = registrationKpis.reduce((sum, r) => sum + (r.maxScore || (r.count * 3) || 0), 0);

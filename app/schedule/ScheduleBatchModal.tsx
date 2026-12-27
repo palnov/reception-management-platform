@@ -93,7 +93,7 @@ export function ScheduleBatchModal({
                             <>
                                 <div className="space-y-2">
                                     <label className="text-xs font-bold text-zinc-500 uppercase tracking-wider ml-1">Часы</label>
-                                    <Tooltip content={!canChangeProtectedFields ? 'Только менеджер и старший смены могут изменять эти поля' : ''}>
+                                    <Tooltip content={!canChangeProtectedFields ? 'Только руководитель и старший администратор могут изменять эти поля' : ''}>
                                         <div className="relative group">
                                             <input
                                                 type="number"

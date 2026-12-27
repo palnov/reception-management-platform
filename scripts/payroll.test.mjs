@@ -19,6 +19,12 @@ require.extensions['.ts'] = (module, filename) => {
 };
 
 const { calculateEmployeePayroll } = require('../lib/payroll.ts');
+const {
+    buildPayslipFromPayroll,
+    computeSalesBaseForBonus,
+    reconcilePayslipToAccountant,
+    recalculatePayslipTotals,
+} = require('../lib/payslip-builder.ts');
 Module._load = originalLoad;
 
 // 1. Full payroll calculation with regular shifts, archive work, bonuses, additionalEntry, and proration (2026-05+)
@@ -100,6 +106,57 @@ Module._load = originalLoad;
     assert.equal(result.qualityBonus, 0);
     // 2026-03 is before 2026-04 cutoff, so actingLeadBonus IS applied
     assert.equal(result.appliedActingLeadBonus, 250);
+}
+
+// 3. HOSPITALIZATION_MANAGER with 0 registrations must NOT get phantom 5000 rub quality bonus
+{
+    const result = calculateEmployeePayroll({
+        employee: { id: 'emp-hosp', name: 'Абузярова Гельсина', role: 'HOSPITALIZATION_MANAGER', baseSalary: 50000, hireDate: '2016-06-01' },
+        monthStr: '2026-06',
+        periodEnd: new Date('2026-06-30T00:00:00.000Z'),
+        monthNorm: 167,
+        shifts: [{ date: '2026-06-02', type: 'REGULAR', hours: 167, coefficient: 1.0 }],
+        promotionSales: [],
+        registrationKpis: [],
+        monthlyChecklist: null,
+        dailyChecklists: [],
+    });
+    assert.equal(result.avgQuality, 0);
+    assert.equal(result.qualityBonus, 0);
+    assert.equal(result.seniorityBonus, 0);
+}
+
+// 4. Reconciliation puts positive KPI delta + additionalEntry into sales with exact 7% base
+{
+    const calc = calculateEmployeePayroll({
+        employee: { id: 'emp-rec', name: 'Аникеева Екатерина', role: 'SENIOR', baseSalary: 40000, hireDate: '2024-09-02' },
+        monthStr: '2026-06',
+        periodEnd: new Date('2026-06-30T00:00:00.000Z'),
+        monthNorm: 167,
+        shifts: [{ date: '2026-06-02', type: 'REGULAR', hours: 167, coefficient: 1.0 }],
+        promotionSales: [{ price: 10000, bonus: 700 }],
+        registrationKpis: [{ totalScore: 30, maxScore: 30, count: 10 }],
+        monthlyChecklist: { percentage: 95, additionalEntryCount: 4 },
+        dailyChecklists: [],
+    });
+    const doc = buildPayslipFromPayroll({ payroll: calc, month: '2026-06', monthNorm: 167 });
+    const reconciled = reconcilePayslipToAccountant(doc, {
+        basePay: 39877.84,
+        kpiTotal: 15000,
+        days: 20,
+        hours: 160,
+    });
+    const totals = recalculatePayslipTotals(reconciled.items, false);
+    assert.equal(reconciled.employeeName, 'Воробьёва Екатерина');
+    assert.equal(reconciled.employeePosition, 'Старший администратор');
+    assert.equal(totals.basePay, 39877.84);
+    assert.equal(totals.kpiTotal, 15000);
+    assert.equal(totals.totalAccrued, 54877.84);
+    const salesRow = reconciled.items.find((i) => i.key === 'sales');
+    assert.ok(salesRow);
+    assert.equal(salesRow.baseText, String(computeSalesBaseForBonus(salesRow.amount)));
+    assert.equal(Math.round(Number(salesRow.baseText) * 0.07), Math.round(salesRow.amount));
+    assert.equal(reconciled.items.some((i) => i.key === 'additional_entry'), false);
 }
 
 console.log('Unified payroll calculation tests passed');

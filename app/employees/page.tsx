@@ -238,7 +238,7 @@ export default function EmployeesPage() {
                                         className="w-full px-3 py-2 border border-zinc-300 rounded-lg focus:ring-2 focus:ring-blue-500"
                                     >
                                         <option value={EMPLOYEE_ROLES.ADMIN}>Администратор</option>
-                                        <option value={EMPLOYEE_ROLES.SENIOR}>Старший смены</option>
+                                        <option value={EMPLOYEE_ROLES.SENIOR}>Старший администратор</option>
                                         <option value={EMPLOYEE_ROLES.HOSPITALIZATION_MANAGER}>Менеджер по госпитализации</option>
                                         <option value={EMPLOYEE_ROLES.MANAGER}>Руководитель</option>
                                     </select>
@@ -375,7 +375,7 @@ export default function EmployeesPage() {
 
                             {formData.role === EMPLOYEE_ROLES.ADMIN && editId && (
                                 <div className="p-3 bg-blue-50 rounded-lg border border-blue-200">
-                                    <label className="block text-sm font-bold text-blue-900 mb-1">Старший смены</label>
+                                    <label className="block text-sm font-bold text-blue-900 mb-1">Старший администратор</label>
                                     {(() => {
                                         const currentEmp = employees.find(e => e.id === editId);
                                         const senior = currentEmp?.seniorId ? employees.find(e => e.id === currentEmp.seniorId) : null;

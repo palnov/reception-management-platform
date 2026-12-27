@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { ReportService } from '@/lib/report-service';
 import { requireManager } from '@/lib/api-auth';
+import { parseExportTemplateConfig, type PayslipDocumentData } from '@/lib/payslip-builder';
 
 const ALLOWED_REPORT_TYPES = new Set([
     'FULL',
@@ -20,14 +21,21 @@ export async function POST(request: Request) {
     if (auth.response) return auth.response;
 
     try {
-        const { date, type, employeeId } = await request.json();
+        const { date, type, employeeId, templateConfig, customDocument } = await request.json();
 
         if (typeof date !== 'string' || !DATE_REGEX.test(date) || typeof type !== 'string' || !ALLOWED_REPORT_TYPES.has(type)) {
             return NextResponse.json({ error: 'Invalid date or report type' }, { status: 400 });
         }
 
-        const workbook = (type === 'SALARY_SLIP' && employeeId)
-            ? await ReportService.generateSalarySlipWorkbook(date, employeeId)
+        const parsedTemplate = templateConfig
+            ? parseExportTemplateConfig(typeof templateConfig === 'string' ? templateConfig : JSON.stringify(templateConfig))
+            : undefined;
+
+        const workbook = (type === 'SALARY_SLIP' && (employeeId || customDocument))
+            ? await ReportService.generateSalarySlipWorkbook(date, employeeId || customDocument.employeeId, {
+                templateConfig: parsedTemplate,
+                overrideDocument: customDocument as PayslipDocumentData | undefined,
+            })
             : (type === 'DETAILIZATION' && employeeId)
                 ? await ReportService.generateDetailizationWorkbook(date, employeeId)
                 : await ReportService.generateExcel(date, type, employeeId);

@@ -31,6 +31,7 @@ model Employee {
   roleHistory       EmployeeRoleHistory[]
   salaryHistory     EmployeeSalaryHistory[]
   dailyChecklists   DailyChecklist[]
+  payrollSnapshots  PayrollSnapshot[]
 
   @@index([seniorId])
   @@index([sortOrder])
@@ -194,4 +195,43 @@ model ClosedMonth {
   isClosed  Boolean  @default(true)
   createdAt String   @default("")
   updatedAt String   @default("")
+}
+
+model PayrollSnapshot {
+  id               String   @id @default(uuid())
+  month            String   // "YYYY-MM"
+  employeeId       String
+  employeeName     String
+  employeeRole     String
+  employeePosition String
+  employeeBranch   String   @default("")
+  baseSalary       Float    @default(0)
+  monthNorm        Float    @default(176)
+  daysWorked       Int      @default(0)
+  rawHours         Float    @default(0)
+  basePay          Float    @default(0)
+  kpiTotal         Float    @default(0)
+  totalAccrued     Float    @default(0)
+  itemsJson        String
+  source           String   @default("AUTO")
+  createdAt        String   @default("")
+  updatedAt        String   @default("")
+  updatedBy        String?
+  employee         Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@unique([month, employeeId])
+  @@index([month])
+}
+
+model ExportTemplate {
+  id         String  @id @default(uuid())
+  name       String
+  reportType String  @default("SALARY_SLIP")
+  configJson String
+  isDefault  Boolean @default(false)
+  createdAt  String  @default("")
+  updatedAt  String  @default("")
+  updatedBy  String?
+
+  @@index([reportType])
 }

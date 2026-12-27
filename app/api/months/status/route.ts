@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { requireManager, requireSession } from '@/lib/api-auth';
 import { publishScheduleChange } from '@/lib/realtime-publisher';
+import { freezeMonthSnapshots } from '@/lib/payroll-snapshots';
 
 const MONTH_KEY_REGEX = /^\d{4}-\d{2}$/;
 
@@ -61,6 +62,10 @@ export async function POST(request: Request) {
         updatedAt: now
       }
     });
+
+    if (isClosed) {
+      await freezeMonthSnapshots(month, auth.session.employee.name, false);
+    }
 
     await publishScheduleChange(month);
     return NextResponse.json(result);
