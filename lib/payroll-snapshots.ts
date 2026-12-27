@@ -244,6 +244,10 @@ export async function computeMonthPayslips(params: {
                     orderBy: { startDate: 'desc' },
                     take: 1,
                 },
+                nameHistory: {
+                    orderBy: { startDate: 'asc' },
+                    select: { id: true, name: true, startDate: true, endDate: true },
+                },
             },
         }),
         prisma.monthlyNorm.findUnique({ where: { month } }),
@@ -325,6 +329,7 @@ export async function computeMonthPayslips(params: {
             monthNorm,
             branch: emp.branch,
             additionalEntryMode: template.additionalEntryMode,
+            nameHistory: emp.nameHistory,
         });
         result.push(applyExportTemplateToPayslip(doc, template));
     }

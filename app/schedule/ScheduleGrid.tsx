@@ -22,6 +22,8 @@ import {
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { InfoTooltip } from '@/components/InfoTooltip';
+import { getEmployeeFormerNameNote, getEmployeeNameForMonth } from '@/lib/employee-roles';
+import { useShowFormerNames } from '@/lib/useShowFormerNames';
 import type { CurrentUser, Employee, SelectionBounds, Shift } from './schedule-types';
 
 const BRANCH_CODES: Record<string, string> = {
@@ -125,6 +127,8 @@ type SortableEmployeeRowProps = {
     isClosed: boolean;
     isManager: boolean;
     isColumnCollapsed: boolean;
+    showFormerNames: boolean;
+    monthKey: string;
 };
 
 const SortableEmployeeRow = memo(function SortableEmployeeRow({
@@ -139,7 +143,15 @@ const SortableEmployeeRow = memo(function SortableEmployeeRow({
     isClosed,
     isManager,
     isColumnCollapsed,
+    showFormerNames,
+    monthKey,
 }: SortableEmployeeRowProps) {
+    const periodName = monthKey ? getEmployeeNameForMonth(emp.name, monthKey, emp.nameHistory) : emp.name;
+    const formerNameNote = getEmployeeFormerNameNote({
+        currentName: emp.name,
+        displayName: periodName,
+        nameHistory: emp.nameHistory,
+    });
     const {
         attributes,
         listeners,
@@ -183,7 +195,7 @@ const SortableEmployeeRow = memo(function SortableEmployeeRow({
                                 <User className="w-3 h-3" />
                             )}
                         </div>
-                        <span className="text-[9px] font-bold text-zinc-500 leading-none">{getInitials(emp.name)}</span>
+                        <span className="text-[9px] font-bold text-zinc-500 leading-none">{getInitials(periodName)}</span>
                     </div>
                 ) : (
                     <div className="flex items-center gap-2">
@@ -209,8 +221,13 @@ const SortableEmployeeRow = memo(function SortableEmployeeRow({
                                         <User className="w-3 h-3" />
                                     )}
                                 </div>
-                                <span className="truncate">{emp.name}</span>
+                                <span className="truncate">{periodName}</span>
                             </div>
+                            {showFormerNames && formerNameNote && (
+                                <div className="pl-7 leading-tight">
+                                    <span className="text-[10px] font-normal text-zinc-400">({formerNameNote})</span>
+                                </div>
+                            )}
                             {(emp.branch || emp.dismissalDate) && (
                                 <div className="flex items-center gap-2 pl-7 leading-tight">
                                     {emp.branch && (
@@ -391,6 +408,8 @@ export function ScheduleGrid({
 }: ScheduleGridProps) {
     const tableBodyRef = useRef<HTMLTableSectionElement>(null);
     const gridContainerRef = useRef<HTMLDivElement>(null);
+    const [showFormerNames] = useShowFormerNames();
+    const monthKey = days[0] ? format(days[0], 'yyyy-MM') : '';
     const employeeIds = useMemo(() => employees.map((emp) => emp.id), [employees]);
     const sensors = useSensors(
         useSensor(PointerSensor, {
@@ -471,6 +490,8 @@ export function ScheduleGrid({
                                     isClosed={isClosed}
                                     isManager={isManager}
                                     isColumnCollapsed={isColumnCollapsed}
+                                    showFormerNames={showFormerNames}
+                                    monthKey={monthKey}
                                 />
                             ))}
                         </SortableContext>

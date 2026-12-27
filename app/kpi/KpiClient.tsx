@@ -16,10 +16,18 @@ import { InlineStatus } from '@/components/InlineStatus';
 import type { KpiOverview } from '@/lib/overview-data';
 import { shouldIncludeActingLeadBonus } from '@/lib/acting-lead-policy';
 import { calculateEmployeePayroll } from '@/lib/payroll';
+import {
+    getEmployeeFormerNameNote,
+    getEmployeeNameForMonth,
+    type EmployeeNameHistoryEntry,
+} from '@/lib/employee-roles';
+import { useShowFormerNames } from '@/lib/useShowFormerNames';
 
 interface Employee {
     id: string;
     name: string;
+    displayName?: string;
+    nameHistory?: EmployeeNameHistoryEntry[];
     baseSalary: number;
     hourlyRate: number;
     role: string;
@@ -124,6 +132,7 @@ export default function KpiPage({ initialMonth, initialData }: KpiClientProps) {
     const [dailyChecklists, setDailyChecklists] = useState<DailyChecklist[]>(initialDataMatchesMonth ? initialData.dailyChecklists : []);
     const [monthNorm, setMonthNorm] = useState<number>(initialDataMatchesMonth ? initialData.monthNorm : 176);
     const [isColumnCollapsed, setIsColumnCollapsed] = useState(false);
+    const [showFormerNames, setShowFormerNames] = useShowFormerNames();
     const includeActingLeadBonus = shouldIncludeActingLeadBonus(currentMonth);
 
     function getInitials(name: string): string {
@@ -349,8 +358,17 @@ export default function KpiPage({ initialMonth, initialData }: KpiClientProps) {
                 }
             }
 
+            const periodName = getEmployeeNameForMonth(enrichedEmp.name, monthStr, enrichedEmp.nameHistory);
+            const formerNameNote = getEmployeeFormerNameNote({
+                currentName: enrichedEmp.name,
+                displayName: periodName,
+                nameHistory: enrichedEmp.nameHistory,
+            });
+
             return {
                 ...calc,
+                name: periodName,
+                formerNameNote,
                 checklistBreakdown: '',
                 qualityBreakdown: '',
                 auditLogs: uniqueLogs,
@@ -374,6 +392,15 @@ export default function KpiPage({ initialMonth, initialData }: KpiClientProps) {
                         <p className="mt-2 text-sm text-zinc-500">Расчет начислений, бонусов и качества по выбранному месяцу.</p>
                     </div>
                     <div className="flex flex-wrap items-center justify-start lg:justify-end gap-3">
+                        <label className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-zinc-200 bg-white/95 px-3 py-2 text-xs font-medium text-zinc-700 whitespace-nowrap select-none shadow-sm shadow-zinc-950/5">
+                            <input
+                                type="checkbox"
+                                checked={showFormerNames}
+                                onChange={e => setShowFormerNames(e.target.checked)}
+                                className="h-3.5 w-3.5 accent-blue-600"
+                            />
+                            Прежние фамилии
+                        </label>
                         <MonthStatusBadge isClosed={isClosed} />
                         {currentUser?.role === 'MANAGER' && (
                             <MonthClosureControls 
@@ -495,7 +522,14 @@ export default function KpiPage({ initialMonth, initialData }: KpiClientProps) {
                                                     )}
                                                 </div>
                                                 {!isColumnCollapsed ? (
-                                                    <span className="truncate">{calc.name}</span>
+                                                    <div className="min-w-0">
+                                                        <span className="block truncate">{calc.name}</span>
+                                                        {showFormerNames && calc.formerNameNote && (
+                                                            <span className="block text-[10px] font-normal text-zinc-400 truncate">
+                                                                ({calc.formerNameNote})
+                                                            </span>
+                                                        )}
+                                                    </div>
                                                 ) : (
                                                     <span className="text-[10px] font-black">{getInitials(calc.name)}</span>
                                                 )}

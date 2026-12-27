@@ -78,7 +78,14 @@ export async function POST(request: Request) {
                 id: { in: uniqueIds },
                 role: { not: 'MANAGER' }
             },
-            select: { id: true, name: true },
+            select: {
+                id: true,
+                name: true,
+                nameHistory: {
+                    orderBy: { startDate: 'asc' },
+                    select: { name: true, startDate: true, endDate: true },
+                },
+            },
         });
 
         const zip = new JSZip();
@@ -95,7 +102,7 @@ export async function POST(request: Request) {
 
                 if (!workbook) throw new Error(`Failed to generate workbook for employee ${emp.id}`);
                 const buffer = await workbook.xlsx.writeBuffer();
-                const displayName = getEmployeeNameForMonth(emp.name, monthStr);
+                const displayName = getEmployeeNameForMonth(emp.name, monthStr, emp.nameHistory);
                 const safeName = displayName.replace(/[^a-z0-9а-яё]/gi, '_');
                 let fileName = `${safeName}_${date}.xlsx`;
                 if (usedFileNames.has(fileName)) {

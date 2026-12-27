@@ -38,6 +38,15 @@ const DDL = [
         "updatedBy" TEXT
     )`,
     `CREATE INDEX IF NOT EXISTS "ExportTemplate_reportType_idx" ON "ExportTemplate"("reportType")`,
+    `CREATE TABLE IF NOT EXISTS "EmployeeNameHistory" (
+        "id" TEXT NOT NULL PRIMARY KEY,
+        "employeeId" TEXT NOT NULL,
+        "name" TEXT NOT NULL,
+        "startDate" TEXT NOT NULL,
+        "endDate" TEXT,
+        CONSTRAINT "EmployeeNameHistory_employeeId_fkey" FOREIGN KEY ("employeeId") REFERENCES "Employee" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+    )`,
+    `CREATE INDEX IF NOT EXISTS "EmployeeNameHistory_employeeId_startDate_idx" ON "EmployeeNameHistory"("employeeId", "startDate")`,
 ];
 
 try {

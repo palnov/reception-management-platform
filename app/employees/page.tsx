@@ -2,11 +2,19 @@
 'use client';
 
 import { useState, useEffect, FormEvent } from 'react';
-import { CalendarX, KeyRound, Loader2, Plus, RefreshCw, User, MapPin, BadgeCheck, Trash2, Crown, AlertTriangle, Info } from 'lucide-react';
+import { CalendarX, History, KeyRound, Loader2, Plus, RefreshCw, User, MapPin, BadgeCheck, Trash2, Crown, AlertTriangle, Info } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { InlineStatus } from '@/components/InlineStatus';
 import { Tooltip } from '@/components/Tooltip';
-import { EMPLOYEE_ROLES, canCustomizeMaxCoefficient, getEmployeeRoleLabel, isSeniorityBonusEligible } from '@/lib/employee-roles';
+import {
+    EMPLOYEE_ROLES,
+    canCustomizeMaxCoefficient,
+    getEmployeeFormerNameNote,
+    getEmployeeRoleLabel,
+    isSeniorityBonusEligible,
+    type EmployeeNameHistoryEntry,
+} from '@/lib/employee-roles';
+import { useShowFormerNames } from '@/lib/useShowFormerNames';
 
 interface Employee {
     id: string;
@@ -19,6 +27,7 @@ interface Employee {
     hireDate?: string;
     dismissalDate?: string;
     seniorId?: string | null;
+    nameHistory?: EmployeeNameHistoryEntry[];
 }
 
 export default function EmployeesPage() {
@@ -34,6 +43,12 @@ export default function EmployeesPage() {
     const [isDeleting, setIsDeleting] = useState(false);
     const [showPasswordEditor, setShowPasswordEditor] = useState(false);
     const [showDismissalEditor, setShowDismissalEditor] = useState(false);
+    const [showNameChangeEditor, setShowNameChangeEditor] = useState(false);
+    const [nameChangeNewName, setNameChangeNewName] = useState('');
+    const [nameChangeDate, setNameChangeDate] = useState(() => `${new Date().toISOString().slice(0, 7)}-01`);
+    const [isChangingName, setIsChangingName] = useState(false);
+    const [nameChangeSuccess, setNameChangeSuccess] = useState<string | null>(null);
+    const [showFormerNames, setShowFormerNames] = useShowFormerNames();
     const [deleteConfirmationText, setDeleteConfirmationText] = useState('');
     const [pendingDelete, setPendingDelete] = useState<Employee | null>(null);
 
@@ -99,6 +114,10 @@ export default function EmployeesPage() {
         setDeleteConfirmationText('');
         setShowPasswordEditor(false);
         setShowDismissalEditor(false);
+        setShowNameChangeEditor(false);
+        setNameChangeNewName(emp.name);
+        setNameChangeDate(`${new Date().toISOString().slice(0, 7)}-01`);
+        setNameChangeSuccess(null);
         setShowForm(true);
     }
 
@@ -111,7 +130,81 @@ export default function EmployeesPage() {
         setDeleteConfirmationText('');
         setShowPasswordEditor(true);
         setShowDismissalEditor(true);
+        setShowNameChangeEditor(false);
+        setNameChangeSuccess(null);
         setShowForm(true);
+    }
+
+    async function handleNameChangeSubmit() {
+        if (!editId) return;
+        const trimmedName = nameChangeNewName.trim();
+        if (!trimmedName) {
+            setFormError('Укажите новое ФИО');
+            return;
+        }
+        if (!nameChangeDate) {
+            setFormError('Укажите дату, с которой действует новое ФИО');
+            return;
+        }
+
+        setFormError(null);
+        setNameChangeSuccess(null);
+        setIsChangingName(true);
+
+        try {
+            const res = await fetch('/api/employees/name-change', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    employeeId: editId,
+                    newName: trimmedName,
+                    effectiveDate: nameChangeDate,
+                }),
+            });
+            const data = await res.json().catch(() => null);
+            if (!res.ok) {
+                setFormError(data?.error || 'Не удалось сохранить смену фамилии.');
+                return;
+            }
+
+            setEmployees((prev) => prev.map((emp) => (emp.id === editId ? data : emp)));
+            setFormData((prev) => ({ ...prev, name: data.name }));
+            setNameChangeNewName(data.name);
+            setNameChangeSuccess(`ФИО обновлено на «${data.name}» с ${new Date(`${nameChangeDate}T00:00:00`).toLocaleDateString('ru-RU')}.`);
+            router.refresh();
+        } catch (error) {
+            console.error('Failed to change employee name', error);
+            setFormError('Не удалось связаться с сервером. Смена фамилии не сохранена.');
+        } finally {
+            setIsChangingName(false);
+        }
+    }
+
+    async function handleDeleteNameHistoryEntry(entryId: string) {
+        if (!editId) return;
+        setFormError(null);
+        setNameChangeSuccess(null);
+        setIsChangingName(true);
+
+        try {
+            const res = await fetch(`/api/employees/name-change?id=${encodeURIComponent(entryId)}`, {
+                method: 'DELETE',
+            });
+            const data = await res.json().catch(() => null);
+            if (!res.ok) {
+                setFormError(data?.error || 'Не удалось удалить запись истории ФИО.');
+                return;
+            }
+
+            await fetchEmployees();
+            setNameChangeSuccess('Запись истории ФИО удалена.');
+            router.refresh();
+        } catch (error) {
+            console.error('Failed to delete name history entry', error);
+            setFormError('Не удалось связаться с сервером. Запись не удалена.');
+        } finally {
+            setIsChangingName(false);
+        }
     }
 
     async function handleDeleteEmployee() {
@@ -188,12 +281,23 @@ export default function EmployeesPage() {
                     <h1 className="text-2xl sm:text-3xl font-bold text-zinc-900">Сотрудники</h1>
                     <p className="text-sm sm:text-base text-zinc-500 mt-1">Управление персоналом и филиалами.</p>
                 </div>
-                <button
-                    onClick={handleAddNew}
-                    className="flex w-full sm:w-auto items-center justify-center gap-2 bg-blue-600 text-white px-5 py-2.5 rounded-lg hover:bg-blue-700 transition-colors shadow-sm font-medium"
-                >
-                    <Plus className="w-4 h-4" /> Добавить сотрудника
-                </button>
+                <div className="flex w-full sm:w-auto flex-col sm:flex-row sm:items-center gap-3 shrink-0">
+                    <label className="flex items-center gap-2 text-sm text-zinc-600 cursor-pointer select-none whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-3 py-2 hover:bg-zinc-50">
+                        <input
+                            type="checkbox"
+                            checked={showFormerNames}
+                            onChange={(e) => setShowFormerNames(e.target.checked)}
+                            className="h-4 w-4 rounded border-zinc-300 text-blue-600 focus:ring-blue-500"
+                        />
+                        Показывать прежнюю фамилию
+                    </label>
+                    <button
+                        onClick={handleAddNew}
+                        className="flex w-full sm:w-auto items-center justify-center gap-2 bg-blue-600 text-white px-5 py-2.5 rounded-lg hover:bg-blue-700 transition-colors shadow-sm font-medium whitespace-nowrap"
+                    >
+                        <Plus className="w-4 h-4" /> Добавить сотрудника
+                    </button>
+                </div>
             </div>
 
             {listError && (
@@ -219,7 +323,23 @@ export default function EmployeesPage() {
                         )}
                         <div className="space-y-4">
                             <div>
-                                <label className="block text-sm font-medium text-zinc-700 mb-1">ФИО</label>
+                                <div className="flex items-center justify-between gap-2 mb-1">
+                                    <label className="block text-sm font-medium text-zinc-700">ФИО</label>
+                                    {editId && (
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setShowNameChangeEditor((prev) => !prev);
+                                                setNameChangeNewName(formData.name);
+                                                setNameChangeSuccess(null);
+                                            }}
+                                            className="inline-flex items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-100 transition-colors"
+                                        >
+                                            <History className="w-3.5 h-3.5" />
+                                            Смена фамилии
+                                        </button>
+                                    )}
+                                </div>
                                 <input
                                     value={formData.name}
                                     onChange={e => setFormData({ ...formData, name: e.target.value })}
@@ -227,6 +347,95 @@ export default function EmployeesPage() {
                                     placeholder="Иванов Иван"
                                     required
                                 />
+                                {editId && showNameChangeEditor && (() => {
+                                    const currentEmp = employees.find((emp) => emp.id === editId);
+                                    const history = currentEmp?.nameHistory ?? [];
+                                    return (
+                                        <div className="mt-3 rounded-lg border border-blue-200 bg-blue-50/70 p-3 space-y-3">
+                                            <p className="text-xs text-blue-800 leading-relaxed">
+                                                Используйте для смены фамилии (например, после замужества). До указанной даты в расчётах и расчётках сохранится прежняя фамилия. В Excel-расчётках пометки в скобках не добавляются.
+                                            </p>
+                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                                <div>
+                                                    <label className="block text-xs font-semibold text-blue-900 mb-1">Новое ФИО</label>
+                                                    <input
+                                                        type="text"
+                                                        value={nameChangeNewName}
+                                                        onChange={(e) => setNameChangeNewName(e.target.value)}
+                                                        className="w-full px-2.5 py-1.5 text-sm border border-blue-300 bg-white rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
+                                                        placeholder="Новая фамилия и имя"
+                                                    />
+                                                </div>
+                                                <div>
+                                                    <label className="block text-xs font-semibold text-blue-900 mb-1">С какой даты действует</label>
+                                                    <input
+                                                        type="date"
+                                                        value={nameChangeDate}
+                                                        onChange={(e) => setNameChangeDate(e.target.value)}
+                                                        className="w-full px-2.5 py-1.5 text-sm border border-blue-300 bg-white rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
+                                                    />
+                                                </div>
+                                            </div>
+                                            <div className="flex items-center justify-end gap-2">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setShowNameChangeEditor(false);
+                                                        setNameChangeSuccess(null);
+                                                    }}
+                                                    disabled={isChangingName}
+                                                    className="px-3 py-1.5 text-xs font-medium text-zinc-600 bg-white border border-zinc-200 rounded-lg hover:bg-zinc-50 disabled:opacity-60"
+                                                >
+                                                    Скрыть
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={handleNameChangeSubmit}
+                                                    disabled={isChangingName || !nameChangeNewName.trim() || !nameChangeDate}
+                                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:bg-blue-300 disabled:cursor-not-allowed"
+                                                >
+                                                    {isChangingName && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                                                    Применить смену фамилии
+                                                </button>
+                                            </div>
+                                            {nameChangeSuccess && (
+                                                <InlineStatus type="success" message={nameChangeSuccess} className="px-2.5 py-1.5 text-xs" />
+                                            )}
+                                            {history.length > 0 && (
+                                                <div className="pt-2 border-t border-blue-200/80">
+                                                    <div className="text-[11px] font-semibold uppercase tracking-wide text-blue-900 mb-1.5">История ФИО</div>
+                                                    <ul className="space-y-1">
+                                                        {history.map((entry, idx) => (
+                                                            <li
+                                                                key={entry.id ?? `${entry.name}-${entry.startDate}-${idx}`}
+                                                                className="flex items-center justify-between gap-2 rounded bg-white/90 px-2.5 py-1.5 text-xs text-zinc-700 border border-blue-100"
+                                                            >
+                                                                <span className="truncate">
+                                                                    <span className="font-medium text-zinc-900">{entry.name}</span>
+                                                                    <span className="text-zinc-500 ml-1.5">
+                                                                        ({entry.startDate} — {entry.endDate ?? 'н.в.'})
+                                                                    </span>
+                                                                </span>
+                                                                {entry.id && history.length > 1 && (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => handleDeleteNameHistoryEntry(entry.id!)}
+                                                                        disabled={isChangingName}
+                                                                        className="text-zinc-400 hover:text-red-600 transition-colors p-0.5 disabled:opacity-50"
+                                                                        title="Удалить запись истории"
+                                                                        aria-label="Удалить запись истории"
+                                                                    >
+                                                                        <Trash2 className="w-3.5 h-3.5" />
+                                                                    </button>
+                                                                )}
+                                                            </li>
+                                                        ))}
+                                                    </ul>
+                                                </div>
+                                            )}
+                                        </div>
+                                    );
+                                })()}
                             </div>
 
                             <div className="grid grid-cols-2 gap-4">
@@ -648,6 +857,15 @@ export default function EmployeesPage() {
                                                     </div>
                                                     <div>
                                                         <span className="font-medium text-zinc-900 block">{emp.name}</span>
+                                                        {showFormerNames && (() => {
+                                                            const note = getEmployeeFormerNameNote({
+                                                                currentName: emp.name,
+                                                                nameHistory: emp.nameHistory,
+                                                            });
+                                                            return note ? (
+                                                                <span className="text-[11px] text-zinc-400 block leading-tight mt-0.5">({note})</span>
+                                                            ) : null;
+                                                        })()}
                                                     </div>
                                                 </div>
                                             </td>

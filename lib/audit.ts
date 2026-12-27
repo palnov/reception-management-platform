@@ -6,7 +6,7 @@ import type { SessionPayload } from './auth';
 type AuditDetails = Record<string, unknown> | null;
 
 export async function logAudit(
-    entityType: 'SHIFT' | 'KPI' | 'SALE' | 'REGISTRATION' | 'DAILY_CHECKLIST',
+    entityType: 'SHIFT' | 'KPI' | 'SALE' | 'REGISTRATION' | 'DAILY_CHECKLIST' | 'EMPLOYEE',
     entityId: string,
     action: 'CREATE' | 'UPDATE' | 'DELETE',
     details?: AuditDetails,

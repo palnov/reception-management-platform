@@ -48,7 +48,7 @@ const prisma = new PrismaClient();
 try {
     const allEmployees = await prisma.employee.findMany({
         orderBy: { sortOrder: 'asc' },
-        include: { roleHistory: true, salaryHistory: true },
+        include: { roleHistory: true, salaryHistory: true, nameHistory: { orderBy: { startDate: 'asc' } } },
     });
     const empByKey = new Map();
     for (const emp of allEmployees) {
@@ -124,6 +124,7 @@ try {
                 monthNorm,
                 branch: emp.branch,
                 additionalEntryMode: 'merge_into_sales',
+                nameHistory: emp.nameHistory,
             });
 
             const reconciled = reconcilePayslipToAccountant(baseDoc, {
@@ -131,7 +132,7 @@ try {
                 kpiTotal: t.kpiTotal,
                 days: t.days,
                 hours: t.hours,
-                employeeName: getEmployeeNameForMonth(emp.name, month),
+                employeeName: getEmployeeNameForMonth(emp.name, month, emp.nameHistory),
                 employeePosition: getEmployeePayslipPosition(resolvedRole),
             });
 

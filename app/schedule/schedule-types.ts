@@ -1,3 +1,5 @@
+import type { EmployeeNameHistoryEntry } from '@/lib/employee-roles';
+
 export type ShiftType = 'REGULAR' | 'ARCHIVE_WORK' | 'SICK' | 'VACATION';
 
 export type ShiftFormData = {
@@ -22,6 +24,8 @@ export type AuditLog = {
 export type Employee = {
     id: string;
     name: string;
+    displayName?: string;
+    nameHistory?: EmployeeNameHistoryEntry[];
     role: string;
     baseSalary: number;
     hourlyRate: number;

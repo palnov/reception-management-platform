@@ -2,6 +2,7 @@ import { subMonths } from 'date-fns';
 import { prisma } from './prisma';
 import { getCurrentEmployee } from './current-user';
 import { SAFE_EMPLOYEE_SELECT } from './api-auth';
+import { getEmployeeNameForMonth } from './employee-roles';
 import type { AuditLog, Prisma } from '@prisma/client';
 
 type EntityWithId = {
@@ -126,6 +127,15 @@ export async function getKpiOverview({
                 orderBy: { startDate: 'desc' },
                 take: 1,
             },
+            nameHistory: {
+                orderBy: { startDate: 'asc' },
+                select: {
+                    id: true,
+                    name: true,
+                    startDate: true,
+                    endDate: true,
+                },
+            },
         },
     });
     const shiftsPromise = prisma.shift.findMany({
@@ -240,6 +250,8 @@ export async function getKpiOverview({
                 return {
                     id: employee.id,
                     name: employee.name,
+                    displayName: getEmployeeNameForMonth(employee.name, month, employee.nameHistory),
+                    nameHistory: employee.nameHistory,
                     hireDate: employee.hireDate,
                     branch: employee.branch,
                     dismissalDate: employee.dismissalDate,
@@ -295,6 +307,15 @@ export async function getScheduleOverview(month: string) {
             dismissalDate: true,
             sortOrder: true,
             seniorId: true,
+            nameHistory: {
+                orderBy: { startDate: 'asc' },
+                select: {
+                    id: true,
+                    name: true,
+                    startDate: true,
+                    endDate: true,
+                },
+            },
         },
     });
     const shiftsPromise = prisma.shift.findMany({
@@ -357,6 +378,7 @@ export async function getScheduleOverview(month: string) {
                 const canViewSalary = isManager || currentUser?.id === employee.id;
                 return {
                     ...employee,
+                    displayName: getEmployeeNameForMonth(employee.name, month, employee.nameHistory),
                     baseSalary: canViewSalary ? employee.baseSalary : 0,
                     hourlyRate: canViewSalary ? employee.hourlyRate : 0,
                 };

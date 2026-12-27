@@ -1,5 +1,9 @@
 import type { PayrollCalculationResult } from './payroll';
-import { getEmployeeNameForMonth, getEmployeePayslipPosition } from './employee-roles';
+import {
+    getEmployeeNameForMonth,
+    getEmployeePayslipPosition,
+    type EmployeeNameHistoryEntry,
+} from './employee-roles';
 import { ARCHIVE_WORK_REPORT_LABEL } from './report-labels';
 
 export interface PayslipLineItem {
@@ -125,6 +129,7 @@ export function buildPayslipFromPayroll(params: {
     monthNorm: number;
     branch?: string | null;
     additionalEntryMode?: ExportTemplateConfig['additionalEntryMode'];
+    nameHistory?: EmployeeNameHistoryEntry[] | null;
 }): PayslipDocumentData {
     const {
         payroll,
@@ -132,6 +137,7 @@ export function buildPayslipFromPayroll(params: {
         monthNorm,
         branch,
         additionalEntryMode = 'merge_into_sales',
+        nameHistory,
     } = params;
 
     const mergeAdditionalIntoSales = additionalEntryMode === 'merge_into_sales';
@@ -250,7 +256,7 @@ export function buildPayslipFromPayroll(params: {
     return {
         month,
         employeeId: payroll.empId,
-        employeeName: getEmployeeNameForMonth(payroll.name, month),
+        employeeName: getEmployeeNameForMonth(payroll.name, month, nameHistory),
         employeeRole: payroll.role,
         employeePosition: getEmployeePayslipPosition(payroll.role),
         employeeBranch: branch || 'Информационно-аналитический отдел поликлиники',

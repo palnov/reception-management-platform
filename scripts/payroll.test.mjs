@@ -20,6 +20,10 @@ require.extensions['.ts'] = (module, filename) => {
 
 const { calculateEmployeePayroll } = require('../lib/payroll.ts');
 const {
+    getEmployeeFormerNameNote,
+    getEmployeeNameForMonth,
+} = require('../lib/employee-roles.ts');
+const {
     buildPayslipFromPayroll,
     computeSalesBaseForBonus,
     reconcilePayslipToAccountant,
@@ -157,6 +161,46 @@ Module._load = originalLoad;
     assert.equal(salesRow.baseText, String(computeSalesBaseForBonus(salesRow.amount)));
     assert.equal(Math.round(Number(salesRow.baseText) * 0.07), Math.round(salesRow.amount));
     assert.equal(reconciled.items.some((i) => i.key === 'additional_entry'), false);
+}
+
+// 5. DB-backed name history resolution and UI former-name notes
+{
+    const history = [
+        { id: '1', name: 'Иванова Анна', startDate: '2024-01-10', endDate: '2025-05-31' },
+        { id: '2', name: 'Петрова Анна', startDate: '2025-06-01', endDate: '2026-08-31' },
+        { id: '3', name: 'Сидорова Анна', startDate: '2026-09-01', endDate: null },
+    ];
+
+    assert.equal(getEmployeeNameForMonth('Сидорова Анна', '2025-05', history), 'Иванова Анна');
+    assert.equal(getEmployeeNameForMonth('Сидорова Анна', '2025-06', history), 'Петрова Анна');
+    assert.equal(getEmployeeNameForMonth('Сидорова Анна', '2026-08', history), 'Петрова Анна');
+    assert.equal(getEmployeeNameForMonth('Сидорова Анна', '2026-09', history), 'Сидорова Анна');
+    assert.equal(getEmployeeNameForMonth('Сидорова Анна', '2027-01', history), 'Сидорова Анна');
+
+    assert.equal(
+        getEmployeeFormerNameNote({ currentName: 'Сидорова Анна', nameHistory: history }),
+        'бывш. Иванова, Петрова'
+    );
+    assert.equal(
+        getEmployeeFormerNameNote({
+            currentName: 'Сидорова Анна',
+            displayName: 'Иванова Анна',
+            nameHistory: history,
+        }),
+        'сейчас: Сидорова'
+    );
+    assert.equal(
+        getEmployeeFormerNameNote({
+            currentName: 'Новикова Ольга',
+            nameHistory: [{ id: '1', name: 'Новикова Ольга', startDate: '2025-01-01', endDate: null }],
+        }),
+        null
+    );
+    // Fallback static mapping check
+    assert.equal(
+        getEmployeeFormerNameNote({ currentName: 'Аникеева Екатерина', nameHistory: [] }),
+        'бывш. Воробьёва'
+    );
 }
 
 console.log('Unified payroll calculation tests passed');

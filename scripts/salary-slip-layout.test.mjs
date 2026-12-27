@@ -11,6 +11,7 @@ let mockEmployee = {
     hireDate: '2023-10-20',
     role: 'ADMIN',
     baseSalary: 30000,
+    nameHistory: [],
 };
 let mockMonthlyChecklist = null;
 
@@ -75,7 +76,7 @@ Module._load = originalLoad;
     assert.equal(sheet.rowCount, 24, 'The signature lines must be the last rows (no Дозапись row)');
 }
 
-// 2. Historical surname for Аникеева -> Воробьёва before 2026-07, SENIOR position -> Старший администратор, Дозапись merged into % от продаж with 7% base
+// 2. Historical surname via DB nameHistory (no parentheses in Excel), SENIOR position -> Старший администратор, Дозапись merged into % от продаж with 7% base
 {
     mockEmployee = {
         id: 'anikeeva',
@@ -83,6 +84,10 @@ Module._load = originalLoad;
         hireDate: '2024-09-02',
         role: 'SENIOR',
         baseSalary: 40000,
+        nameHistory: [
+            { id: 'nh-1', name: 'Воробьёва Екатерина', startDate: '2024-09-02', endDate: '2026-06-30' },
+            { id: 'nh-2', name: 'Аникеева Екатерина', startDate: '2026-07-01', endDate: null },
+        ],
     };
     mockMonthlyChecklist = {
         additionalEntryCount: 7, // 350 rub -> merged into sales -> base = 5000 (7% of 5000 = 350)
@@ -95,6 +100,7 @@ Module._load = originalLoad;
     const juneWb = await ReportService.generateSalarySlipWorkbook('2026-06-01', 'anikeeva');
     const juneSheet = juneWb.getWorksheet('Расчетный лист');
     assert.equal(juneSheet.getCell('C3').value, 'Воробьёва Екатерина');
+    assert.ok(!String(juneSheet.getCell('C3').value).includes('('), 'Excel payslip must not contain parenthetical former names');
     assert.equal(juneSheet.getCell('E4').value, 'Старший администратор');
     assert.equal(juneSheet.getCell('A14').value, '% от продаж');
     assert.equal(juneSheet.getCell('H14').value, '5000');
@@ -103,7 +109,32 @@ Module._load = originalLoad;
     const julyWb = await ReportService.generateSalarySlipWorkbook('2026-07-01', 'anikeeva');
     const julySheet = julyWb.getWorksheet('Расчетный лист');
     assert.equal(julySheet.getCell('C3').value, 'Аникеева Екатерина');
+    assert.ok(!String(julySheet.getCell('C3').value).includes('('), 'Excel payslip must not contain parenthetical former names');
     assert.equal(julySheet.getCell('E4').value, 'Старший администратор');
+}
+
+// 3. DB nameHistory overrides employee.name for custom surname change
+{
+    mockEmployee = {
+        id: 'custom-change',
+        name: 'Смирнова Ольга',
+        hireDate: '2025-01-01',
+        role: 'ADMIN',
+        baseSalary: 30000,
+        nameHistory: [
+            { id: 'c-1', name: 'Кузнецова Ольга', startDate: '2025-01-01', endDate: '2026-08-31' },
+            { id: 'c-2', name: 'Смирнова Ольга', startDate: '2026-09-01', endDate: null },
+        ],
+    };
+    mockMonthlyChecklist = null;
+
+    const augWb = await ReportService.generateSalarySlipWorkbook('2026-08-01', 'custom-change');
+    const augSheet = augWb.getWorksheet('Расчетный лист');
+    assert.equal(augSheet.getCell('C3').value, 'Кузнецова Ольга');
+
+    const sepWb = await ReportService.generateSalarySlipWorkbook('2026-09-01', 'custom-change');
+    const sepSheet = sepWb.getWorksheet('Расчетный лист');
+    assert.equal(sepSheet.getCell('C3').value, 'Смирнова Ольга');
 }
 
 console.log('Salary slip layout, historical name, role, and sales-7% merge checks passed');

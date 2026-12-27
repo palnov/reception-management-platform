@@ -4,12 +4,13 @@ import { getSession } from '@/lib/auth';
 import { requireManager, SAFE_EMPLOYEE_SELECT } from '@/lib/api-auth';
 import { hashPassword } from '@/lib/password';
 import { normalizeEmployeeMaxCoefficient } from '@/lib/employee-roles';
-import type { Employee, EmployeeRoleHistory, EmployeeSalaryHistory, Prisma } from '@prisma/client';
+import type { Employee, EmployeeNameHistory, EmployeeRoleHistory, EmployeeSalaryHistory, Prisma } from '@prisma/client';
 
 type EmployeeListItem = Pick<Employee, 'id' | 'name' | 'role' | 'baseSalary' | 'hourlyRate' | 'maxCoefficient' | 'hireDate' | 'branch' | 'dismissalDate' | 'seniorId'> & {
     sortOrder?: number;
     roleHistory?: EmployeeRoleHistory[];
     salaryHistory?: EmployeeSalaryHistory[];
+    nameHistory?: Pick<EmployeeNameHistory, 'id' | 'name' | 'startDate' | 'endDate'>[];
 };
 
 const MANAGER_EMPLOYEE_SELECT = {
@@ -246,7 +247,16 @@ export async function GET(request: Request) {
                     },
                     orderBy: { startDate: 'desc' },
                     take: 1
-                } : false
+                } : false,
+                nameHistory: session?.employee ? {
+                    orderBy: { startDate: 'asc' },
+                    select: {
+                        id: true,
+                        name: true,
+                        startDate: true,
+                        endDate: true,
+                    },
+                } : false,
             }
         }) as EmployeeListItem[];
 
@@ -289,7 +299,8 @@ export async function GET(request: Request) {
                 seniorId,
                 baseSalary: canViewSalary ? baseSalary : 0,
                 hourlyRate: canViewSalary ? hourlyRate : 0,
-                maxCoefficient: emp.maxCoefficient
+                maxCoefficient: emp.maxCoefficient,
+                nameHistory: emp.nameHistory ?? [],
             };
         });
 
@@ -358,6 +369,15 @@ export async function POST(request: Request) {
                 baseSalary: parsedBaseSalary,
                 hourlyRate: parsedHourlyRate,
                 startDate: (hireDate || dateToUse).substring(0, 7) + '-01',
+                endDate: null
+            }
+        });
+
+        await prisma.employeeNameHistory.create({
+            data: {
+                employeeId: employee.id,
+                name,
+                startDate: hireDate || dateToUse,
                 endDate: null
             }
         });

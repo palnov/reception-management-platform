@@ -19,6 +19,13 @@ export const EMPLOYEE_ROLE_LABELS: Record<string, string> = {
     [EMPLOYEE_ROLES.HOSPITALIZATION_MANAGER]: 'Менеджер по госпитализации',
 };
 
+export type EmployeeNameHistoryEntry = {
+    id?: string;
+    name: string;
+    startDate: string;
+    endDate: string | null;
+};
+
 const HISTORICAL_EMPLOYEE_NAMES: Array<{ currentName: string; previousName: string; changedOnMonth: string }> = [
     {
         currentName: 'Аникеева Екатерина',
@@ -27,12 +34,85 @@ const HISTORICAL_EMPLOYEE_NAMES: Array<{ currentName: string; previousName: stri
     },
 ];
 
-export function getEmployeeNameForMonth(name: string, monthStr: string): string {
+function extractSurnameOrFull(name: string): string {
+    const trimmed = name.trim();
+    const firstWord = trimmed.split(/\s+/)[0];
+    return firstWord || trimmed;
+}
+
+export function getEmployeeNameForMonth(
+    name: string,
+    monthStr: string,
+    nameHistory?: EmployeeNameHistoryEntry[] | null,
+): string {
+    if (Array.isArray(nameHistory) && nameHistory.length > 0) {
+        const monthStart = `${monthStr}-01`;
+        const monthEnd = `${monthStr}-31`;
+        const matching = nameHistory
+            .filter((entry) => entry.startDate <= monthEnd && (!entry.endDate || entry.endDate >= monthStart))
+            .sort((a, b) => b.startDate.localeCompare(a.startDate));
+        if (matching.length > 0 && matching[0].name.trim()) {
+            return matching[0].name;
+        }
+    }
+
     const normalized = name.trim();
     const match = HISTORICAL_EMPLOYEE_NAMES.find(
         (entry) => entry.currentName === normalized && monthStr < entry.changedOnMonth
     );
     return match ? match.previousName : name;
+}
+
+export function getEmployeeFormerNameNote(params: {
+    currentName: string;
+    displayName?: string;
+    nameHistory?: EmployeeNameHistoryEntry[] | null;
+}): string | null {
+    const currentName = params.currentName.trim();
+    const displayName = (params.displayName ?? currentName).trim();
+
+    if (!currentName) return null;
+
+    if (displayName && displayName !== currentName) {
+        return `сейчас: ${extractSurnameOrFull(currentName)}`;
+    }
+
+    const otherNames: string[] = [];
+    const seenFull = new Set<string>([displayName]);
+
+    if (Array.isArray(params.nameHistory) && params.nameHistory.length > 0) {
+        for (const entry of params.nameHistory) {
+            const candidate = entry.name.trim();
+            if (candidate && !seenFull.has(candidate)) {
+                seenFull.add(candidate);
+                otherNames.push(candidate);
+            }
+        }
+    } else {
+        for (const fallback of HISTORICAL_EMPLOYEE_NAMES) {
+            if (fallback.currentName === currentName && !seenFull.has(fallback.previousName)) {
+                seenFull.add(fallback.previousName);
+                otherNames.push(fallback.previousName);
+            }
+        }
+    }
+
+    if (otherNames.length === 0) return null;
+
+    const currentSurname = extractSurnameOrFull(displayName);
+    const formerLabels: string[] = [];
+    const seenLabel = new Set<string>();
+
+    for (const fullName of otherNames) {
+        const surname = extractSurnameOrFull(fullName);
+        const label = surname === currentSurname ? fullName : surname;
+        if (!seenLabel.has(label)) {
+            seenLabel.add(label);
+            formerLabels.push(label);
+        }
+    }
+
+    return formerLabels.length > 0 ? `бывш. ${formerLabels.join(', ')}` : null;
 }
 
 export function getEmployeePayslipPosition(role: string | null | undefined): string {

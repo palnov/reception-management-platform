@@ -19,7 +19,7 @@ import {
 import { getDefaultExportTemplate, getPayslipSnapshot } from '@/lib/payroll-snapshots';
 
 type EmployeeWithHistory = Prisma.EmployeeGetPayload<{
-    include: { salaryHistory: true; roleHistory: true };
+    include: { salaryHistory: true; roleHistory: true; nameHistory: true };
 }>;
 
 function groupByEmployeeId<T extends { employeeId: string }>(items: T[]): Map<string, T[]> {
@@ -105,7 +105,10 @@ export class ReportService {
                     },
                     orderBy: { startDate: 'desc' },
                     take: 1
-                }
+                },
+                nameHistory: {
+                    orderBy: { startDate: 'asc' },
+                },
             }
         });
 
@@ -880,7 +883,10 @@ export class ReportService {
                     },
                     orderBy: { startDate: 'desc' },
                     take: 1
-                }
+                },
+                nameHistory: {
+                    orderBy: { startDate: 'asc' },
+                },
             }
         });
 
@@ -927,6 +933,7 @@ export class ReportService {
             monthNorm,
             branch: resolvedEmployee.branch,
             additionalEntryMode: templateConfig.additionalEntryMode,
+            nameHistory: resolvedEmployee.nameHistory,
         });
 
         return this.buildSalarySlipWorkbookFromDocument(doc, templateConfig);
@@ -956,7 +963,10 @@ export class ReportService {
                     },
                     orderBy: { startDate: 'desc' },
                     take: 1
-                }
+                },
+                nameHistory: {
+                    orderBy: { startDate: 'asc' },
+                },
             }
         });
 
@@ -998,7 +1008,7 @@ export class ReportService {
         });
 
         return await buildDetailizationWorkbook({
-            employeeName: getEmployeeNameForMonth(resolvedEmployee.name, monthStr),
+            employeeName: getEmployeeNameForMonth(resolvedEmployee.name, monthStr, resolvedEmployee.nameHistory),
             reportDate: startDate,
             intensityDays: payroll.daysWorked,
             intensityBonus: Math.round(payroll.coeffBonus),
@@ -1039,14 +1049,19 @@ export class ReportService {
                     { OR: [{ dismissalDate: "" }, { dismissalDate: { gte: format(startDate, 'yyyy-MM-dd') } }] },
                     { OR: [{ hireDate: "" }, { hireDate: { lte: format(endDate, 'yyyy-MM-dd') } }] }
                 ]
-            }
+            },
+            include: {
+                nameHistory: {
+                    orderBy: { startDate: 'asc' },
+                },
+            },
         });
 
         const zip = new JSZip();
         for (const emp of employees) {
             const workbook = await this.generateSalarySlipWorkbook(date, emp.id);
             const buffer = await workbook.xlsx.writeBuffer();
-            const fileName = `${getEmployeeNameForMonth(emp.name, folderName).replace(/\s+/g, '_')}_${folderName}.xlsx`;
+            const fileName = `${getEmployeeNameForMonth(emp.name, folderName, emp.nameHistory).replace(/\s+/g, '_')}_${folderName}.xlsx`;
             zip.file(fileName, buffer);
         }
 
