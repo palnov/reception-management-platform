@@ -1040,14 +1040,16 @@ export class ReportService {
         const dateObj = parseISO(date);
         const startDate = startOfMonth(dateObj);
         const endDate = endOfMonth(dateObj);
+        const startStr = format(startDate, 'yyyy-MM-dd');
+        const endStr = format(endDate, 'yyyy-MM-dd');
         const folderName = format(startDate, 'yyyy-MM');
 
         const employees = await prisma.employee.findMany({
             where: {
                 role: { not: 'MANAGER' },
                 AND: [
-                    { OR: [{ dismissalDate: "" }, { dismissalDate: { gte: format(startDate, 'yyyy-MM-dd') } }] },
-                    { OR: [{ hireDate: "" }, { hireDate: { lte: format(endDate, 'yyyy-MM-dd') } }] }
+                    { OR: [{ dismissalDate: "" }, { dismissalDate: { gte: startStr } }] },
+                    { OR: [{ hireDate: "" }, { hireDate: { lte: endStr } }] }
                 ]
             },
             include: {
@@ -1057,8 +1059,55 @@ export class ReportService {
             },
         });
 
+        const candidateIds = employees.map((e) => e.id);
+        const empById = new Map(employees.map((e) => [e.id, e]));
+        const [shifts, manualSnapshots] = await Promise.all([
+            prisma.shift.findMany({
+                where: {
+                    employeeId: { in: candidateIds },
+                    date: { gte: startStr, lte: endStr },
+                    isDeleted: false,
+                    type: { in: ['REGULAR', 'ARCHIVE_WORK'] },
+                    hours: { gt: 0 },
+                },
+                select: { employeeId: true, date: true },
+            }),
+            prisma.payrollSnapshot?.findMany
+                ? prisma.payrollSnapshot.findMany({
+                    where: {
+                        month: folderName,
+                        employeeId: { in: candidateIds },
+                        source: 'MANUAL',
+                    },
+                    select: {
+                        employeeId: true,
+                        rawHours: true,
+                        basePay: true,
+                        kpiTotal: true,
+                        totalAccrued: true,
+                    },
+                })
+                : Promise.resolve([]),
+        ]);
+
+        const workedEmployeeIds = new Set<string>();
+        for (const shift of shifts) {
+            const emp = empById.get(shift.employeeId);
+            if (!emp) continue;
+            const shiftDate = shift.date.slice(0, 10);
+            if (emp.dismissalDate && shiftDate >= emp.dismissalDate) continue;
+            workedEmployeeIds.add(shift.employeeId);
+        }
+        for (const snap of manualSnapshots) {
+            if (snap.rawHours > 0 || snap.basePay > 0 || snap.kpiTotal > 0 || snap.totalAccrued > 0) {
+                workedEmployeeIds.add(snap.employeeId);
+            }
+        }
+
+        const activeEmployees = employees.filter((emp) => workedEmployeeIds.has(emp.id));
+
         const zip = new JSZip();
-        for (const emp of employees) {
+        for (const emp of activeEmployees) {
             const workbook = await this.generateSalarySlipWorkbook(date, emp.id);
             const buffer = await workbook.xlsx.writeBuffer();
             const fileName = `${getEmployeeNameForMonth(emp.name, folderName, emp.nameHistory).replace(/\s+/g, '_')}_${folderName}.xlsx`;

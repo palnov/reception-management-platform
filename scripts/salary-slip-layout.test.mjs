@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import Module from 'node:module';
 import { fileURLToPath } from 'node:url';
 import ExcelJS from 'exceljs';
+import JSZip from 'jszip';
 import ts from 'typescript';
 
 let mockEmployee = {
@@ -15,13 +16,20 @@ let mockEmployee = {
 };
 let mockMonthlyChecklist = null;
 let mockShifts = [];
+let mockEmployeesList = [];
 
 const emptyRecords = { findMany: async () => [] };
 const prisma = {
-    employee: { findUnique: async () => mockEmployee },
+    employee: {
+        findUnique: async () => mockEmployee,
+        findMany: async () => mockEmployeesList,
+    },
     monthlyNorm: { findUnique: async () => null },
     monthlyChecklist: { findUnique: async () => mockMonthlyChecklist },
-    payrollSnapshot: { findUnique: async () => null },
+    payrollSnapshot: {
+        findUnique: async () => null,
+        findMany: async () => [],
+    },
     exportTemplate: { findFirst: async () => null },
     shift: { findMany: async () => mockShifts },
     kpiRecord: emptyRecords,
@@ -170,4 +178,24 @@ Module._load = originalLoad;
     assert.equal(sepSheet.getCell('C3').value, 'Смирнова Ольга');
 }
 
-console.log('Salary slip layout, historical name, role, zero-hours, and configurable metric-rule checks passed');
+// 4. generateAllSalarySlipsZip includes ONLY employees who actually worked during the month
+{
+    mockEmployeesList = [
+        { id: 'worked-may', name: 'Работник Майский', hireDate: '2025-01-01', dismissalDate: '', role: 'ADMIN', baseSalary: 30000, nameHistory: [] },
+        { id: 'future-hire', name: 'Сергеева Надежда', hireDate: '2026-08-25', dismissalDate: '', role: 'ADMIN', baseSalary: 30000, nameHistory: [] },
+        { id: 'zero-shift', name: 'Без Смен', hireDate: '2024-01-01', dismissalDate: '', role: 'ADMIN', baseSalary: 30000, nameHistory: [] },
+        { id: 'dismissed-before', name: 'Уволен Ранее', hireDate: '2024-01-01', dismissalDate: '2026-04-01', role: 'ADMIN', baseSalary: 30000, nameHistory: [] },
+    ];
+    mockEmployee = mockEmployeesList[0];
+    mockShifts = [
+        { employeeId: 'worked-may', date: '2026-05-10', type: 'REGULAR', hours: 11, coefficient: 1.0, isDeleted: false },
+    ];
+    mockMonthlyChecklist = null;
+
+    const zipBuf = await ReportService.generateAllSalarySlipsZip('2026-05-01');
+    const zip = await JSZip.loadAsync(zipBuf);
+    const fileNames = Object.keys(zip.files).sort();
+    assert.deepEqual(fileNames, ['Работник_Майский_2026-05.xlsx']);
+}
+
+console.log('Salary slip layout, historical name, role, zero-hours, configurable metric-rule, and active-month ZIP checks passed');

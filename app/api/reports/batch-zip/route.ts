@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { endOfMonth, format, parseISO } from 'date-fns';
 import { ReportService } from '@/lib/report-service';
 import { requireManager } from '@/lib/api-auth';
 import { prisma } from '@/lib/prisma';
@@ -43,10 +44,17 @@ export async function POST(request: Request) {
                 return NextResponse.json({ error: 'Too many documents selected' }, { status: 400 });
             }
 
+            const activeDocs = (customDocuments as PayslipDocumentData[]).filter(
+                (doc) => doc.rawHours > 0 || doc.daysWorked > 0 || doc.basePay > 0 || doc.kpiTotal > 0 || doc.totalAccrued > 0
+            );
+            if (activeDocs.length === 0) {
+                return NextResponse.json({ error: 'За выбранный месяц нет расчёток с отработанными сменами' }, { status: 400 });
+            }
+
             const zip = new JSZip();
             const usedFileNames = new Set<string>();
 
-            for (const doc of customDocuments as PayslipDocumentData[]) {
+            for (const doc of activeDocs) {
                 const workbook = ReportService.buildSalarySlipWorkbookFromDocument(doc, parsedTemplate);
                 const buffer = await workbook.xlsx.writeBuffer();
                 const displayName = doc.employeeName || doc.employeeId;
@@ -73,7 +81,7 @@ export async function POST(request: Request) {
         }
 
         const uniqueIds = [...new Set(employeeIds.filter((id): id is string => typeof id === 'string' && id.length > 0))];
-        const employees = await prisma.employee.findMany({
+        let employees = await prisma.employee.findMany({
             where: {
                 id: { in: uniqueIds },
                 role: { not: 'MANAGER' }
@@ -81,12 +89,70 @@ export async function POST(request: Request) {
             select: {
                 id: true,
                 name: true,
+                hireDate: true,
+                dismissalDate: true,
                 nameHistory: {
                     orderBy: { startDate: 'asc' },
                     select: { name: true, startDate: true, endDate: true },
                 },
             },
         });
+
+        if (type === 'SALARY_SLIP' || type === 'DETAILIZATION') {
+            const startStr = `${monthStr}-01`;
+            const endStr = format(endOfMonth(parseISO(startStr)), 'yyyy-MM-dd');
+            const candidateIds = employees.map((e) => e.id);
+            const empById = new Map(employees.map((e) => [e.id, e]));
+
+            const [shifts, manualSnapshots] = await Promise.all([
+                prisma.shift.findMany({
+                    where: {
+                        employeeId: { in: candidateIds },
+                        date: { gte: startStr, lte: endStr },
+                        isDeleted: false,
+                        type: { in: ['REGULAR', 'ARCHIVE_WORK'] },
+                        hours: { gt: 0 },
+                    },
+                    select: { employeeId: true, date: true },
+                }),
+                type === 'SALARY_SLIP' && prisma.payrollSnapshot
+                    ? prisma.payrollSnapshot.findMany({
+                        where: {
+                            month: monthStr,
+                            employeeId: { in: candidateIds },
+                            source: 'MANUAL',
+                        },
+                        select: {
+                            employeeId: true,
+                            rawHours: true,
+                            basePay: true,
+                            kpiTotal: true,
+                            totalAccrued: true,
+                        },
+                    })
+                    : Promise.resolve([]),
+            ]);
+
+            const workedEmployeeIds = new Set<string>();
+            for (const shift of shifts) {
+                const emp = empById.get(shift.employeeId);
+                if (!emp) continue;
+                const shiftDate = shift.date.slice(0, 10);
+                if (emp.hireDate && emp.hireDate > endStr) continue;
+                if (emp.dismissalDate && shiftDate >= emp.dismissalDate) continue;
+                workedEmployeeIds.add(shift.employeeId);
+            }
+            for (const snap of manualSnapshots) {
+                if (snap.rawHours > 0 || snap.basePay > 0 || snap.kpiTotal > 0 || snap.totalAccrued > 0) {
+                    workedEmployeeIds.add(snap.employeeId);
+                }
+            }
+
+            employees = employees.filter((emp) => workedEmployeeIds.has(emp.id));
+            if (employees.length === 0) {
+                return NextResponse.json({ error: 'За выбранный месяц нет сотрудников с отработанными сменами' }, { status: 400 });
+            }
+        }
 
         const zip = new JSZip();
         const usedFileNames = new Set<string>();

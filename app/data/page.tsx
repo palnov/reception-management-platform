@@ -49,7 +49,7 @@ export default function DataPage() {
     const [reportType, setReportType] = useState('SALARY_SLIP'); // Default to Salary Slip
     const [isExportingGeneral, setIsExportingGeneral] = useState(false);
     const [isExportingBatch, setIsExportingBatch] = useState(false);
-    const [employees, setEmployees] = useState<{ id: string, name: string, role: string, dismissalDate?: string }[]>([]);
+    const [employees, setEmployees] = useState<{ id: string, name: string, role: string, hireDate?: string, dismissalDate?: string }[]>([]);
     const [selectedEmployeeId, setSelectedEmployeeId] = useState('');
     const [showDismissedEmployees, setShowDismissedEmployees] = useState(false);
     const [operationStatus, setOperationStatus] = useState<{ type: 'success' | 'error', message: string } | null>(null);
@@ -98,9 +98,19 @@ export default function DataPage() {
 
     const isPersonalReport = reportType === 'SALARY_SLIP' || reportType === 'DETAILIZATION';
     const personalReportFilePrefix = reportType === 'DETAILIZATION' ? 'Детализация' : 'Расчетный_лист';
-    const exportEmployees = employees.filter(employee =>
-        employee.role !== 'MANAGER' && (showDismissedEmployees || !isEmployeeDismissed(employee))
-    );
+    const monthStart = `${exportDate}-01`;
+    const monthEnd = `${exportDate}-31`;
+    const periodEmployees = employees.filter(employee => {
+        if (employee.role === 'MANAGER') return false;
+        if (employee.hireDate && employee.hireDate > monthEnd) return false;
+        if (employee.dismissalDate && employee.dismissalDate < monthStart) return false;
+        return true;
+    });
+    const exportEmployees = isPersonalReport
+        ? periodEmployees.filter(employee => showDismissedEmployees || !employee.dismissalDate || employee.dismissalDate > monthEnd)
+        : employees.filter(employee =>
+            employee.role !== 'MANAGER' && (showDismissedEmployees || !isEmployeeDismissed(employee))
+        );
     const selectedEmployee = exportEmployees.find(employee => employee.id === selectedEmployeeId);
 
     const handleExport = async (mode: 'GENERAL' | 'INDIVIDUAL') => {
@@ -131,14 +141,18 @@ export default function DataPage() {
                 window.URL.revokeObjectURL(url);
                 setOperationStatus({ type: 'success', message: 'Отчет сформирован и скачан.' });
             } else {
-                // ZIP export for all employees
+                // ZIP export for employees active in the selected month
+                const zipCandidateIds = (isPersonalReport ? periodEmployees : exportEmployees).map(e => e.id);
                 const res = await fetch('/api/reports/batch-zip', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ date, type: reportType, employeeIds: exportEmployees.map(e => e.id) })
+                    body: JSON.stringify({ date, type: reportType, employeeIds: zipCandidateIds })
                 });
 
-                if (!res.ok) throw new Error('Batch export failed');
+                if (!res.ok) {
+                    const errData = await res.json().catch(() => null);
+                    throw new Error(errData?.error || 'Batch export failed');
+                }
 
                 const blob = await res.blob();
                 const url = window.URL.createObjectURL(blob);
@@ -153,7 +167,10 @@ export default function DataPage() {
             }
         } catch (e) {
             console.error(e);
-            setOperationStatus({ type: 'error', message: 'Ошибка при экспорте. Проверьте данные за выбранный месяц.' });
+            const message = e instanceof Error && e.message && e.message !== 'Export failed' && e.message !== 'Batch export failed'
+                ? e.message
+                : 'Ошибка при экспорте. Проверьте данные за выбранный месяц.';
+            setOperationStatus({ type: 'error', message });
         } finally {
             setIsExportingGeneral(false);
             setIsExportingBatch(false);
