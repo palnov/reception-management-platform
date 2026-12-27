@@ -108,10 +108,7 @@ export function snapshotRowToDocument(row: {
         items = [];
     }
 
-    const source =
-        row.source === 'ACCOUNTANT_RECONCILED' || row.source === 'MANUAL'
-            ? row.source
-            : 'AUTO';
+    const source = row.source === 'MANUAL' ? 'MANUAL' : 'AUTO';
 
     return {
         month: row.month,
@@ -140,7 +137,8 @@ export async function getPayslipSnapshot(month: string, employeeId: string): Pro
                 month_employeeId: { month, employeeId },
             },
         });
-        return row ? snapshotRowToDocument(row) : null;
+        if (!row || row.source !== 'MANUAL') return null;
+        return snapshotRowToDocument(row);
     } catch {
         return null;
     }
@@ -191,12 +189,14 @@ export async function computeMonthPayslips(params: {
     month: string;
     includeDismissed?: boolean;
     preferSnapshots?: boolean;
+    applyTemplate?: boolean;
     templateConfig?: ExportTemplateConfig;
 }): Promise<PayslipDocumentData[]> {
     const {
         month,
         includeDismissed = true,
         preferSnapshots = true,
+        applyTemplate = true,
     } = params;
 
     const dateObj = parseISO(`${month}-01`);
@@ -258,7 +258,7 @@ export async function computeMonthPayslips(params: {
         prisma.dailyChecklist.findMany({ where: { date: dateFilter } }),
         prisma.monthlyChecklist.findMany({ where: { month } }),
         preferSnapshots && prisma.payrollSnapshot
-            ? prisma.payrollSnapshot.findMany({ where: { month } })
+            ? prisma.payrollSnapshot.findMany({ where: { month, source: 'MANUAL' } })
             : Promise.resolve([]),
     ]);
 
@@ -294,7 +294,7 @@ export async function computeMonthPayslips(params: {
 
         if (preferSnapshots && snapshotMap.has(emp.id)) {
             const snap = snapshotMap.get(emp.id)!;
-            result.push(applyExportTemplateToPayslip(snap, template));
+            result.push(applyTemplate ? applyExportTemplateToPayslip(snap, template) : snap);
             continue;
         }
 
@@ -328,17 +328,16 @@ export async function computeMonthPayslips(params: {
             month,
             monthNorm,
             branch: emp.branch,
-            additionalEntryMode: template.additionalEntryMode,
             nameHistory: emp.nameHistory,
         });
-        result.push(applyExportTemplateToPayslip(doc, template));
+        result.push(applyTemplate ? applyExportTemplateToPayslip(doc, template) : doc);
     }
 
     // Include any snapshots for employees that might have been dismissed earlier in the month
     if (preferSnapshots) {
         for (const [empId, snap] of snapshotMap.entries()) {
             if (!seenIds.has(empId)) {
-                result.push(applyExportTemplateToPayslip(snap, template));
+                result.push(applyTemplate ? applyExportTemplateToPayslip(snap, template) : snap);
             }
         }
     }

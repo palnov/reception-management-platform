@@ -13,6 +13,7 @@ import {
     buildPayslipFromPayroll,
     DEFAULT_EXPORT_TEMPLATE_CONFIG,
     recalculatePayslipTotals,
+    roundMoney,
     type ExportTemplateConfig,
     type PayslipDocumentData,
 } from '@/lib/payslip-builder';
@@ -574,9 +575,9 @@ export class ReportService {
 
                 const effectiveBaseSalary = payroll.baseSalary;
                 const hoursWorked = payroll.rawHours;
-                const baseShiftPay = Math.round(payroll.basePay);
-                const total = payroll.totalAccrued;
-                const totalBonuses = total - baseShiftPay;
+                const baseShiftPay = roundMoney(payroll.basePay);
+                const totalBonuses = Math.round(payroll.totalPay - payroll.basePay);
+                const total = roundMoney(baseShiftPay + totalBonuses);
 
                 if (salarySheet) {
                     const row = salarySheet.addRow({
@@ -666,13 +667,13 @@ export class ReportService {
                     row.getCell(colHours).style = { ...cellStyle, numFmt: '0.0', border: borderStyle, alignment: { horizontal: 'right', vertical: 'middle' } };
 
                     row.getCell(colBase).value = baseShiftPay;
-                    row.getCell(colBase).style = { ...cellStyle, numFmt: '#,##0', border: borderStyle, alignment: { horizontal: 'right', vertical: 'middle' } };
+                    row.getCell(colBase).style = { ...cellStyle, numFmt: '#,##0.##', border: borderStyle, alignment: { horizontal: 'right', vertical: 'middle' } };
 
                     row.getCell(colBonuses).value = totalBonuses;
                     row.getCell(colBonuses).style = { ...cellStyle, numFmt: '#,##0', border: borderStyle, alignment: { horizontal: 'right', vertical: 'middle' } };
 
                     row.getCell(colTotal).value = total;
-                    row.getCell(colTotal).style = { ...cellStyle, font: { bold: true }, numFmt: '#,##0', border: borderStyle, alignment: { horizontal: 'right', vertical: 'middle' } };
+                    row.getCell(colTotal).style = { ...cellStyle, font: { bold: true }, numFmt: '#,##0.##', border: borderStyle, alignment: { horizontal: 'right', vertical: 'middle' } };
                     
                     accRowIdx++;
                 }
@@ -688,7 +689,7 @@ export class ReportService {
                     row.getCell(colHours).style = { ...cellStyle, numFmt: '0.0', border: borderStyle, alignment: { horizontal: 'right', vertical: 'middle' } };
 
                     row.getCell(colBase).value = baseShiftPay;
-                    row.getCell(colBase).style = { ...cellStyle, numFmt: '#,##0', border: borderStyle, alignment: { horizontal: 'right', vertical: 'middle' } };
+                    row.getCell(colBase).style = { ...cellStyle, numFmt: '#,##0.##', border: borderStyle, alignment: { horizontal: 'right', vertical: 'middle' } };
 
                     acc15RowIdx++;
                 }
@@ -932,7 +933,6 @@ export class ReportService {
             month: monthStr,
             monthNorm,
             branch: resolvedEmployee.branch,
-            additionalEntryMode: templateConfig.additionalEntryMode,
             nameHistory: resolvedEmployee.nameHistory,
         });
 

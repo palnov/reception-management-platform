@@ -196,8 +196,8 @@ export function calculateEmployeePayroll(input: PayrollCalculationInput): Payrol
         promotionSales.reduce((sum, s) => sum + s.bonus, 0);
     const salesBonus = Math.round(salesBonusRaw);
 
-    const isDismissedBeforeMonth = Boolean(dismissalDate && dismissalDate < `${monthStr}-01`);
-    const seniority = isDismissedBeforeMonth && daysWorked === 0 && dayOffHours === 0
+    const hasWorkedTime = daysWorked > 0 || dayOffHours > 0;
+    const seniority = !hasWorkedTime
         ? { months: 0, percent: 0, bonus: 0 }
         : calculateSeniorityBonus(employee, baseSalary, periodEnd);
     const seniorityMonths = seniority.months;
@@ -229,7 +229,7 @@ export function calculateEmployeePayroll(input: PayrollCalculationInput): Payrol
         checklistBonus = PAYROLL_RATES.CHECKLIST_MID_BONUS;
     }
 
-    let avgQuality = employee.role === 'HOSPITALIZATION_MANAGER' ? 0 : 100;
+    let avgQuality = (employee.role === 'HOSPITALIZATION_MANAGER' || !hasWorkedTime) ? 0 : 100;
     if (registrationKpis.length > 0) {
         const totalObtained = registrationKpis.reduce((sum, r) => sum + r.totalScore, 0);
         const totalMax = registrationKpis.reduce((sum, r) => sum + (r.maxScore || (r.count * 3) || 0), 0);
@@ -245,7 +245,10 @@ export function calculateEmployeePayroll(input: PayrollCalculationInput): Payrol
         qualityBonus = PAYROLL_RATES.QUALITY_MID_BONUS;
     }
 
-    if (monthStr >= PAYROLL_RATES.KPI_PRORATION_START_MONTH) {
+    if (!hasWorkedTime) {
+        checklistBonus = 0;
+        qualityBonus = 0;
+    } else if (monthStr >= PAYROLL_RATES.KPI_PRORATION_START_MONTH) {
         const kpiCoeff = Math.min(1.0, Math.round((rawHours / safeNorm) * 100) / 100);
         checklistBonus = Math.round(checklistBonus * kpiCoeff);
         qualityBonus = Math.round(qualityBonus * kpiCoeff);

@@ -55,7 +55,7 @@ export async function POST(request: Request) {
             await savePayslipSnapshot(
                 {
                     ...doc,
-                    source: doc.source === 'ACCOUNTANT_RECONCILED' ? 'ACCOUNTANT_RECONCILED' : 'MANUAL',
+                    source: 'MANUAL',
                 },
                 auth.session.employee.name
             );

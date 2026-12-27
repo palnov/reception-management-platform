@@ -26,6 +26,7 @@ export async function GET(request: Request) {
                 month,
                 includeDismissed,
                 preferSnapshots: !ignoreSnapshots,
+                applyTemplate: false,
             }),
         ]);
 

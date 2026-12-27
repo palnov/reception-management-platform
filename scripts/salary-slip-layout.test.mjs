@@ -14,6 +14,7 @@ let mockEmployee = {
     nameHistory: [],
 };
 let mockMonthlyChecklist = null;
+let mockShifts = [];
 
 const emptyRecords = { findMany: async () => [] };
 const prisma = {
@@ -22,7 +23,7 @@ const prisma = {
     monthlyChecklist: { findUnique: async () => mockMonthlyChecklist },
     payrollSnapshot: { findUnique: async () => null },
     exportTemplate: { findFirst: async () => null },
-    shift: emptyRecords,
+    shift: { findMany: async () => mockShifts },
     kpiRecord: emptyRecords,
     promotionSale: emptyRecords,
     registrationKpi: emptyRecords,
@@ -44,8 +45,9 @@ require.extensions['.ts'] = (module, filename) => {
 const { ReportService } = require('../lib/report-service.ts');
 Module._load = originalLoad;
 
-// 1. Standard layout check (no Дозапись row, gross total without 13% tax deduction)
+// 1. Standard layout check with a worked shift (no Дозапись row by default, gross total without 13% tax deduction)
 {
+    mockShifts = [{ date: '2024-10-05', type: 'REGULAR', hours: 176, coefficient: 1.0, isDeleted: false }];
     const generated = await ReportService.generateSalarySlipWorkbook('2024-10-01', mockEmployee.id);
     const workbook = new ExcelJS.Workbook();
     await workbook.xlsx.load(await generated.xlsx.writeBuffer());
@@ -57,7 +59,7 @@ Module._load = originalLoad;
     assert.equal(sheet.getCell('C3').value, mockEmployee.name);
     assert.equal(sheet.getCell('C3').alignment.wrapText, true);
     assert.equal(sheet.getCell('I3').value, 'К выплате:');
-    assert.equal(sheet.getCell('K3').value, 5900);
+    assert.equal(sheet.getCell('K3').value, 35900);
     assert.equal(sheet.getCell('L3').master.address, 'K3');
     assert.equal(sheet.getCell('L8').master.address, 'K8');
     assert.deepEqual(['A8', 'H8', 'K8'].map(address => sheet.getCell(address).value), [
@@ -66,7 +68,7 @@ Module._load = originalLoad;
     assert.equal(sheet.getCell('A10').value, 'Оплата по окладу (по часам)');
     assert.equal(sheet.getCell('K20').value, 900);
     assert.equal(sheet.getCell('A21').value, 'Всего начислено');
-    assert.equal(sheet.getCell('K21').value, 5900);
+    assert.equal(sheet.getCell('K21').value, 35900);
     assert.equal(sheet.getCell('A23').value, 'Утверждено (руководитель службы заботы)');
     assert.equal(sheet.getCell('A24').value, 'Сотрудник');
     for (const row of [23, 24]) {
@@ -76,7 +78,17 @@ Module._load = originalLoad;
     assert.equal(sheet.rowCount, 24, 'The signature lines must be the last rows (no Дозапись row)');
 }
 
-// 2. Historical surname via DB nameHistory (no parentheses in Excel), SENIOR position -> Старший администратор, Дозапись merged into % от продаж with 7% base
+// 1b. Zero-hours employee must receive 0 total (no phantom seniority or quality bonus)
+{
+    mockShifts = [];
+    mockMonthlyChecklist = null;
+    const zeroWb = await ReportService.generateSalarySlipWorkbook('2024-10-01', mockEmployee.id);
+    const zeroSheet = zeroWb.getWorksheet('Расчетный лист');
+    assert.equal(zeroSheet.getCell('K3').value, 0);
+    assert.equal(zeroSheet.getCell('K21').value, 0);
+}
+
+// 2. Historical surname via DB nameHistory (no parentheses in Excel), SENIOR position -> Старший администратор, Дозапись redirected to % от продаж with 7% base
 {
     mockEmployee = {
         id: 'anikeeva',
@@ -89,6 +101,7 @@ Module._load = originalLoad;
             { id: 'nh-2', name: 'Аникеева Екатерина', startDate: '2026-07-01', endDate: null },
         ],
     };
+    mockShifts = [{ date: '2026-06-05', type: 'REGULAR', hours: 176, coefficient: 1.0, isDeleted: false }];
     mockMonthlyChecklist = {
         additionalEntryCount: 7, // 350 rub -> merged into sales -> base = 5000 (7% of 5000 = 350)
         percentage: 0,
@@ -105,7 +118,25 @@ Module._load = originalLoad;
     assert.equal(juneSheet.getCell('A14').value, '% от продаж');
     assert.equal(juneSheet.getCell('H14').value, '5000');
     assert.equal(juneSheet.getCell('K14').value, 350);
+    assert.equal(juneSheet.rowCount, 24);
 
+    // Overriding templateConfig to show additional_entry separately restores the row and leaves sales at 0
+    const juneShowRowWb = await ReportService.generateSalarySlipWorkbook('2026-06-01', 'anikeeva', {
+        templateConfig: {
+            metricRules: { additional_entry: { action: 'show' } },
+            hideZeroRows: false,
+            headerTotalMode: 'gross',
+            includeHiddenInTotal: false,
+        },
+    });
+    const juneShowRowSheet = juneShowRowWb.getWorksheet('Расчетный лист');
+    assert.equal(juneShowRowSheet.getCell('A14').value, '% от продаж');
+    assert.equal(juneShowRowSheet.getCell('K14').value, 0);
+    assert.equal(juneShowRowSheet.getCell('A21').value, 'Дозапись');
+    assert.equal(juneShowRowSheet.getCell('K21').value, 350);
+    assert.equal(juneShowRowSheet.rowCount, 25);
+
+    mockShifts = [{ date: '2026-07-05', type: 'REGULAR', hours: 176, coefficient: 1.0, isDeleted: false }];
     const julyWb = await ReportService.generateSalarySlipWorkbook('2026-07-01', 'anikeeva');
     const julySheet = julyWb.getWorksheet('Расчетный лист');
     assert.equal(julySheet.getCell('C3').value, 'Аникеева Екатерина');
@@ -126,15 +157,17 @@ Module._load = originalLoad;
             { id: 'c-2', name: 'Смирнова Ольга', startDate: '2026-09-01', endDate: null },
         ],
     };
+    mockShifts = [{ date: '2026-08-05', type: 'REGULAR', hours: 176, coefficient: 1.0, isDeleted: false }];
     mockMonthlyChecklist = null;
 
     const augWb = await ReportService.generateSalarySlipWorkbook('2026-08-01', 'custom-change');
     const augSheet = augWb.getWorksheet('Расчетный лист');
     assert.equal(augSheet.getCell('C3').value, 'Кузнецова Ольга');
 
+    mockShifts = [{ date: '2026-09-05', type: 'REGULAR', hours: 176, coefficient: 1.0, isDeleted: false }];
     const sepWb = await ReportService.generateSalarySlipWorkbook('2026-09-01', 'custom-change');
     const sepSheet = sepWb.getWorksheet('Расчетный лист');
     assert.equal(sepSheet.getCell('C3').value, 'Смирнова Ольга');
 }
 
-console.log('Salary slip layout, historical name, role, and sales-7% merge checks passed');
+console.log('Salary slip layout, historical name, role, zero-hours, and configurable metric-rule checks passed');

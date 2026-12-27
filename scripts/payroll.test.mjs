@@ -24,10 +24,11 @@ const {
     getEmployeeNameForMonth,
 } = require('../lib/employee-roles.ts');
 const {
+    applyExportTemplateToPayslip,
     buildPayslipFromPayroll,
     computeSalesBaseForBonus,
-    reconcilePayslipToAccountant,
-    recalculatePayslipTotals,
+    DEFAULT_EXPORT_TEMPLATE_CONFIG,
+    parseExportTemplateConfig,
 } = require('../lib/payslip-builder.ts');
 Module._load = originalLoad;
 
@@ -130,37 +131,115 @@ Module._load = originalLoad;
     assert.equal(result.seniorityBonus, 0);
 }
 
-// 4. Reconciliation puts positive KPI delta + additionalEntry into sales with exact 7% base
+// 4. Zero-hours employee must NOT get seniority, quality, or checklist bonus (both before and after 2026-05)
+{
+    for (const monthStr of ['2026-03', '2026-10']) {
+        const zeroResult = calculateEmployeePayroll({
+            employee: {
+                id: 'emp-zero',
+                name: 'Асланова Туту',
+                role: 'ADMIN',
+                baseSalary: 33600,
+                hireDate: '2022-06-15',
+            },
+            monthStr,
+            periodEnd: new Date(`${monthStr}-28T00:00:00.000Z`),
+            monthNorm: 176,
+            shifts: [],
+            promotionSales: [],
+            registrationKpis: [],
+            monthlyChecklist: { percentage: 95 },
+            dailyChecklists: [],
+        });
+        assert.equal(zeroResult.seniorityBonus, 0, `${monthStr}: zero-hours employee must not get seniority bonus`);
+        assert.equal(zeroResult.qualityBonus, 0, `${monthStr}: zero-hours employee must not get quality bonus`);
+        assert.equal(zeroResult.checklistBonus, 0, `${monthStr}: zero-hours employee must not get checklist bonus`);
+        assert.equal(zeroResult.totalAccrued, 0, `${monthStr}: zero-hours employee total must be 0`);
+    }
+}
+
+// 5. Raw payslip preserves kopeks and unmerged metrics; metricRules handles redirects, hides, cycles, and legacy migration
 {
     const calc = calculateEmployeePayroll({
         employee: { id: 'emp-rec', name: 'Аникеева Екатерина', role: 'SENIOR', baseSalary: 40000, hireDate: '2024-09-02' },
         monthStr: '2026-06',
         periodEnd: new Date('2026-06-30T00:00:00.000Z'),
         monthNorm: 167,
-        shifts: [{ date: '2026-06-02', type: 'REGULAR', hours: 167, coefficient: 1.0 }],
+        shifts: [{ date: '2026-06-02', type: 'REGULAR', hours: 143, coefficient: 1.0 }],
         promotionSales: [{ price: 10000, bonus: 700 }],
         registrationKpis: [{ totalScore: 30, maxScore: 30, count: 10 }],
-        monthlyChecklist: { percentage: 95, additionalEntryCount: 4 },
+        monthlyChecklist: { percentage: 95, additionalEntryCount: 4, sickLeaveOpening: 1, cardCreation: 2 },
         dailyChecklists: [],
     });
-    const doc = buildPayslipFromPayroll({ payroll: calc, month: '2026-06', monthNorm: 167 });
-    const reconciled = reconcilePayslipToAccountant(doc, {
-        basePay: 39877.84,
-        kpiTotal: 15000,
-        days: 20,
-        hours: 160,
-    });
-    const totals = recalculatePayslipTotals(reconciled.items, false);
-    assert.equal(reconciled.employeeName, 'Воробьёва Екатерина');
-    assert.equal(reconciled.employeePosition, 'Старший администратор');
-    assert.equal(totals.basePay, 39877.84);
-    assert.equal(totals.kpiTotal, 15000);
-    assert.equal(totals.totalAccrued, 54877.84);
-    const salesRow = reconciled.items.find((i) => i.key === 'sales');
+
+    const rawDoc = buildPayslipFromPayroll({ payroll: calc, month: '2026-06', monthNorm: 167 });
+    assert.equal(rawDoc.source, 'AUTO');
+    assert.equal(rawDoc.employeeName, 'Воробьёва Екатерина');
+    assert.equal(rawDoc.employeePosition, 'Старший администратор');
+    // basePay keeps 2 decimal places (40000 / 167 * 143 = 34251.50)
+    assert.equal(rawDoc.items.find((i) => i.key === 'base_pay')?.amount, 34251.5);
+    assert.equal(rawDoc.items.find((i) => i.key === 'additional_entry')?.amount, 200);
+    assert.equal(rawDoc.items.find((i) => i.key === 'sales')?.amount, 700);
+    assert.equal(rawDoc.items.find((i) => i.key === 'sales')?.baseText, '10000');
+
+    // Default rule redirects Дозапись -> % от продаж with 7% base recalculation
+    const defaultApplied = applyExportTemplateToPayslip(rawDoc, DEFAULT_EXPORT_TEMPLATE_CONFIG);
+    assert.equal(defaultApplied.items.some((i) => i.key === 'additional_entry'), false);
+    const salesRow = defaultApplied.items.find((i) => i.key === 'sales');
     assert.ok(salesRow);
-    assert.equal(salesRow.baseText, String(computeSalesBaseForBonus(salesRow.amount)));
-    assert.equal(Math.round(Number(salesRow.baseText) * 0.07), Math.round(salesRow.amount));
-    assert.equal(reconciled.items.some((i) => i.key === 'additional_entry'), false);
+    assert.equal(salesRow.amount, 900);
+    assert.equal(salesRow.baseText, String(computeSalesBaseForBonus(900)));
+
+    // Switching additional_entry to show restores separate row and original sales
+    const showApplied = applyExportTemplateToPayslip(rawDoc, {
+        ...DEFAULT_EXPORT_TEMPLATE_CONFIG,
+        metricRules: { additional_entry: { action: 'show' } },
+    });
+    assert.equal(showApplied.items.find((i) => i.key === 'additional_entry')?.amount, 200);
+    assert.equal(showApplied.items.find((i) => i.key === 'sales')?.amount, 700);
+    assert.equal(showApplied.items.find((i) => i.key === 'sales')?.baseText, '10000');
+
+    // Custom redirect (cards -> sales at 7%, eln -> hide) + intensity redirect cycle safety
+    const customApplied = applyExportTemplateToPayslip(rawDoc, {
+        ...DEFAULT_EXPORT_TEMPLATE_CONFIG,
+        metricRules: {
+            additional_entry: { action: 'redirect', targetKey: 'sales', recalcMode: 'percent_of_base', percentRate: 7 },
+            cards: { action: 'redirect', targetKey: 'intensity', recalcMode: 'keep' },
+            eln: { action: 'hide' },
+        },
+    });
+    assert.equal(customApplied.items.some((i) => i.key === 'cards'), false);
+    assert.equal(customApplied.items.find((i) => i.key === 'intensity')?.amount, 120);
+    assert.equal(customApplied.items.find((i) => i.key === 'eln')?.visible, false);
+
+    // Cycle protection: A -> B and B -> A must not loop infinitely
+    const cyclicApplied = applyExportTemplateToPayslip(rawDoc, {
+        ...DEFAULT_EXPORT_TEMPLATE_CONFIG,
+        metricRules: {
+            cards: { action: 'redirect', targetKey: 'eln', recalcMode: 'keep' },
+            eln: { action: 'redirect', targetKey: 'cards', recalcMode: 'keep' },
+        },
+    });
+    assert.ok(cyclicApplied.items.some((i) => i.key === 'cards'));
+    assert.ok(cyclicApplied.items.some((i) => i.key === 'eln'));
+
+    // Legacy config migration ({ hiddenKeys, additionalEntryMode })
+    const migratedMerge = parseExportTemplateConfig(
+        JSON.stringify({ hiddenKeys: ['eln'], additionalEntryMode: 'merge_into_sales', hideZeroRows: true })
+    );
+    assert.deepEqual(migratedMerge.metricRules.eln, { action: 'hide' });
+    assert.deepEqual(migratedMerge.metricRules.additional_entry, {
+        action: 'redirect',
+        targetKey: 'sales',
+        recalcMode: 'percent_of_base',
+        percentRate: 7,
+    });
+    assert.equal(migratedMerge.hideZeroRows, true);
+
+    const migratedShow = parseExportTemplateConfig(
+        JSON.stringify({ additionalEntryMode: 'show_row' })
+    );
+    assert.deepEqual(migratedShow.metricRules.additional_entry, { action: 'show' });
 }
 
 // 5. DB-backed name history resolution and UI former-name notes

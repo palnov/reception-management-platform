@@ -31,20 +31,35 @@ export interface PayslipDocumentData {
     kpiTotal: number;
     totalAccrued: number;
     items: PayslipLineItem[];
-    source: 'AUTO' | 'ACCOUNTANT_RECONCILED' | 'MANUAL';
+    source: 'AUTO' | 'MANUAL';
+}
+
+export type PayslipMetricAction = 'show' | 'redirect' | 'hide';
+export type PayslipBaseRecalcMode = 'keep' | 'percent_of_base' | 'append_note';
+
+export interface PayslipMetricRule {
+    action: PayslipMetricAction;
+    targetKey?: string;
+    recalcMode?: PayslipBaseRecalcMode;
+    percentRate?: number;
 }
 
 export interface ExportTemplateConfig {
-    hiddenKeys: string[];
-    additionalEntryMode: 'merge_into_sales' | 'show_row' | 'hide';
+    metricRules: Record<string, PayslipMetricRule>;
     hideZeroRows: boolean;
     headerTotalMode: 'gross' | 'net';
     includeHiddenInTotal: boolean;
 }
 
 export const DEFAULT_EXPORT_TEMPLATE_CONFIG: ExportTemplateConfig = {
-    hiddenKeys: [],
-    additionalEntryMode: 'merge_into_sales',
+    metricRules: {
+        additional_entry: {
+            action: 'redirect',
+            targetKey: 'sales',
+            recalcMode: 'percent_of_base',
+            percentRate: 7,
+        },
+    },
     hideZeroRows: false,
     headerTotalMode: 'gross',
     includeHiddenInTotal: false,
@@ -72,26 +87,114 @@ export function roundMoney(value: number): number {
     return Object.is(rounded, -0) ? 0 : rounded;
 }
 
-export function computeSalesBaseForBonus(bonus: number): number {
-    if (!Number.isFinite(bonus) || bonus <= 0) return 0;
-    const rawBase = bonus / 0.07;
+export function computeBaseForPercentBonus(bonus: number, percentRate = 7): number {
+    if (!Number.isFinite(bonus) || bonus <= 0 || !Number.isFinite(percentRate) || percentRate <= 0) {
+        return 0;
+    }
+    const rawBase = bonus / (percentRate / 100);
     return Number.isInteger(bonus) ? Math.round(rawBase) : roundMoney(rawBase);
 }
 
-export function parseExportTemplateConfig(raw: string | null | undefined): ExportTemplateConfig {
-    if (!raw) return { ...DEFAULT_EXPORT_TEMPLATE_CONFIG };
-    try {
-        const parsed = JSON.parse(raw) as Partial<ExportTemplateConfig>;
+export function computeSalesBaseForBonus(bonus: number): number {
+    return computeBaseForPercentBonus(bonus, 7);
+}
+
+function sanitizeMetricRule(raw: unknown, key: string): PayslipMetricRule | null {
+    if (key === 'base_pay' || !raw || typeof raw !== 'object') return null;
+    const candidate = raw as Partial<PayslipMetricRule>;
+    if (candidate.action === 'show') {
+        return { action: 'show' };
+    }
+    if (candidate.action === 'hide') {
+        return { action: 'hide' };
+    }
+    if (candidate.action === 'redirect') {
+        const targetKey =
+            typeof candidate.targetKey === 'string' && candidate.targetKey.trim() && candidate.targetKey !== 'base_pay' && candidate.targetKey !== key
+                ? candidate.targetKey.trim()
+                : undefined;
+        if (!targetKey) {
+            return { action: 'hide' };
+        }
+        const recalcMode: PayslipBaseRecalcMode =
+            candidate.recalcMode === 'percent_of_base' ||
+            candidate.recalcMode === 'append_note' ||
+            candidate.recalcMode === 'keep'
+                ? candidate.recalcMode
+                : targetKey === 'sales'
+                    ? 'percent_of_base'
+                    : 'keep';
+        const parsedRate = Number(candidate.percentRate);
+        const percentRate =
+            recalcMode === 'percent_of_base'
+                ? Number.isFinite(parsedRate) && parsedRate > 0 && parsedRate <= 100
+                    ? Math.round(parsedRate * 100) / 100
+                    : 7
+                : undefined;
         return {
-            hiddenKeys: Array.isArray(parsed.hiddenKeys)
-                ? parsed.hiddenKeys.filter((k): k is string => typeof k === 'string')
-                : [...DEFAULT_EXPORT_TEMPLATE_CONFIG.hiddenKeys],
-            additionalEntryMode:
-                parsed.additionalEntryMode === 'show_row' ||
-                parsed.additionalEntryMode === 'hide' ||
-                parsed.additionalEntryMode === 'merge_into_sales'
-                    ? parsed.additionalEntryMode
-                    : DEFAULT_EXPORT_TEMPLATE_CONFIG.additionalEntryMode,
+            action: 'redirect',
+            targetKey,
+            recalcMode,
+            ...(percentRate !== undefined ? { percentRate } : {}),
+        };
+    }
+    return null;
+}
+
+export function parseExportTemplateConfig(raw: string | null | undefined): ExportTemplateConfig {
+    const cloneDefault = (): ExportTemplateConfig => ({
+        metricRules: {
+            additional_entry: { ...DEFAULT_EXPORT_TEMPLATE_CONFIG.metricRules.additional_entry },
+        },
+        hideZeroRows: DEFAULT_EXPORT_TEMPLATE_CONFIG.hideZeroRows,
+        headerTotalMode: DEFAULT_EXPORT_TEMPLATE_CONFIG.headerTotalMode,
+        includeHiddenInTotal: DEFAULT_EXPORT_TEMPLATE_CONFIG.includeHiddenInTotal,
+    });
+
+    if (!raw) return cloneDefault();
+
+    try {
+        const parsed = JSON.parse(raw) as {
+            metricRules?: Record<string, unknown>;
+            hiddenKeys?: unknown;
+            additionalEntryMode?: unknown;
+            hideZeroRows?: unknown;
+            headerTotalMode?: unknown;
+            includeHiddenInTotal?: unknown;
+        };
+
+        const metricRules: Record<string, PayslipMetricRule> = {};
+
+        if (parsed.metricRules && typeof parsed.metricRules === 'object' && !Array.isArray(parsed.metricRules)) {
+            for (const [key, value] of Object.entries(parsed.metricRules)) {
+                const sanitized = sanitizeMetricRule(value, key);
+                if (sanitized) metricRules[key] = sanitized;
+            }
+        } else {
+            // Migrate legacy { hiddenKeys, additionalEntryMode } format
+            if (Array.isArray(parsed.hiddenKeys)) {
+                for (const key of parsed.hiddenKeys) {
+                    if (typeof key === 'string' && key !== 'base_pay' && key !== 'additional_entry') {
+                        metricRules[key] = { action: 'hide' };
+                    }
+                }
+            }
+            if (parsed.additionalEntryMode === 'hide') {
+                metricRules.additional_entry = { action: 'hide' };
+            } else if (parsed.additionalEntryMode === 'show_row') {
+                metricRules.additional_entry = { action: 'show' };
+            } else {
+                metricRules.additional_entry = {
+                    action: 'redirect',
+                    targetKey: 'sales',
+                    recalcMode: 'percent_of_base',
+                    percentRate: 7,
+                };
+            }
+        }
+
+        return {
+            metricRules,
             hideZeroRows: typeof parsed.hideZeroRows === 'boolean'
                 ? parsed.hideZeroRows
                 : DEFAULT_EXPORT_TEMPLATE_CONFIG.hideZeroRows,
@@ -101,7 +204,7 @@ export function parseExportTemplateConfig(raw: string | null | undefined): Expor
                 : DEFAULT_EXPORT_TEMPLATE_CONFIG.includeHiddenInTotal,
         };
     } catch {
-        return { ...DEFAULT_EXPORT_TEMPLATE_CONFIG };
+        return cloneDefault();
     }
 }
 
@@ -128,7 +231,6 @@ export function buildPayslipFromPayroll(params: {
     month: string;
     monthNorm: number;
     branch?: string | null;
-    additionalEntryMode?: ExportTemplateConfig['additionalEntryMode'];
     nameHistory?: EmployeeNameHistoryEntry[] | null;
 }): PayslipDocumentData {
     const {
@@ -136,20 +238,10 @@ export function buildPayslipFromPayroll(params: {
         month,
         monthNorm,
         branch,
-        additionalEntryMode = 'merge_into_sales',
         nameHistory,
     } = params;
 
-    const mergeAdditionalIntoSales = additionalEntryMode === 'merge_into_sales';
-    const hasAdditionalMerge = mergeAdditionalIntoSales && payroll.additionalEntryBonus > 0;
-    const effectiveSalesBonus = hasAdditionalMerge
-        ? roundMoney(payroll.salesBonus + payroll.additionalEntryBonus)
-        : roundMoney(payroll.salesBonus);
-    const effectiveSalesBase = hasAdditionalMerge
-        ? computeSalesBaseForBonus(effectiveSalesBonus)
-        : roundMoney(payroll.salesTotal);
-
-    const basePayAmount = Math.round(payroll.basePay);
+    const basePayAmount = roundMoney(payroll.basePay);
     const items: PayslipLineItem[] = [
         {
             key: 'base_pay',
@@ -183,8 +275,8 @@ export function buildPayslipFromPayroll(params: {
         {
             key: 'sales',
             label: '% от продаж',
-            baseText: `${effectiveSalesBase}`,
-            amount: effectiveSalesBonus,
+            baseText: `${roundMoney(payroll.salesTotal)}`,
+            amount: roundMoney(payroll.salesBonus),
             visible: true,
         },
         {
@@ -241,15 +333,14 @@ export function buildPayslipFromPayroll(params: {
         });
     }
 
-    if (additionalEntryMode === 'show_row') {
-        items.push({
-            key: 'additional_entry',
-            label: 'Дозапись',
-            baseText: `${payroll.additionalEntryCount} шт.`,
-            amount: roundMoney(payroll.additionalEntryBonus),
-            visible: true,
-        });
-    }
+    // Always include raw additional_entry so template metricRules can redirect, show, or hide it dynamically.
+    items.push({
+        key: 'additional_entry',
+        label: 'Дозапись',
+        baseText: `${payroll.additionalEntryCount} шт.`,
+        amount: roundMoney(payroll.additionalEntryBonus),
+        visible: true,
+    });
 
     const totals = recalculatePayslipTotals(items, false);
 
@@ -272,179 +363,91 @@ export function buildPayslipFromPayroll(params: {
     };
 }
 
-/**
- * Reconciles a payslip document so that:
- * 1) Base pay row equals accountant's "Оплата по окладу (по часам)"
- * 2) Sum of all non-base-pay rows equals accountant's "Доплата за выполнение показателей KPI"
- * Positive KPI adjustments (and any Дозапись) are absorbed into "% от продаж" with 7% base recalculated.
- * Negative KPI adjustments reduce sales first if it stays >= 0; otherwise smoothly reduce intensity & other rows without going negative.
- */
-export function reconcilePayslipToAccountant(
-    doc: PayslipDocumentData,
-    target: {
-        basePay: number;
-        kpiTotal: number;
-        days?: number | null;
-        hours?: number | null;
-        employeeName?: string;
-        employeePosition?: string;
-    }
-): PayslipDocumentData {
-    const items: PayslipLineItem[] = doc.items.map((item) => ({ ...item }));
-
-    // Ensure any visible additional_entry row is merged into sales first
-    const addIdx = items.findIndex((i) => i.key === 'additional_entry');
-    let mergedAdditional = 0;
-    if (addIdx !== -1) {
-        if (items[addIdx].visible) {
-            mergedAdditional = roundMoney(items[addIdx].amount);
-        }
-        items.splice(addIdx, 1);
-    }
-
-    // 1. Update base pay row
-    const baseItem = items.find((i) => i.isBasePay || i.key === 'base_pay');
-    const targetBase = roundMoney(target.basePay);
-    const resolvedDays = target.days ?? doc.daysWorked;
-    const resolvedHours = target.hours ?? doc.rawHours;
-    if (baseItem) {
-        baseItem.amount = targetBase;
-        baseItem.visible = true;
-        if (resolvedDays > 0 && resolvedHours > 0) {
-            baseItem.baseText = `${resolvedDays} дн. (${resolvedHours} ч.)`;
-        } else if (resolvedHours > 0) {
-            baseItem.baseText = `${resolvedHours} ч.`;
-        }
-    }
-
-    // Ensure sales row exists
-    let salesItem = items.find((i) => i.key === 'sales');
-    if (!salesItem) {
-        salesItem = {
-            key: 'sales',
-            label: '% от продаж',
-            baseText: '0',
-            amount: 0,
-            visible: true,
-        };
-        items.push(salesItem);
-    }
-    if (mergedAdditional > 0) {
-        salesItem.amount = roundMoney(salesItem.amount + mergedAdditional);
-        salesItem.baseText = String(computeSalesBaseForBonus(salesItem.amount));
-    }
-
-    // 2. Reconcile KPI total
-    const targetKpi = roundMoney(target.kpiTotal);
-    const currentKpi = roundMoney(
-        items
-            .filter((i) => i.visible && !i.isBasePay && i.key !== 'base_pay')
-            .reduce((sum, i) => sum + roundMoney(i.amount), 0)
-    );
-    const delta = roundMoney(targetKpi - currentKpi);
-
-    if (Math.abs(delta) >= 0.01) {
-        if (salesItem.amount + delta >= 0) {
-            salesItem.amount = roundMoney(salesItem.amount + delta);
-            salesItem.baseText = String(computeSalesBaseForBonus(salesItem.amount));
-            salesItem.visible = true;
-        } else {
-            // Negative delta exceeds current sales bonus -> reduce positive KPI lines cleanly without negative numbers
-            let remaining = roundMoney(-delta);
-            const reductionOrder = [
-                'intensity',
-                'sales',
-                'checklist',
-                'quality',
-                'closing',
-                'archive',
-                'seniority',
-                'eln',
-                'cards',
-                'trainee',
-                'acting_lead',
-            ];
-            for (const key of reductionOrder) {
-                if (remaining < 0.01) break;
-                const item = items.find((i) => i.key === key && i.visible);
-                if (!item || item.amount <= 0) continue;
-                const cut = roundMoney(Math.min(item.amount, remaining));
-                item.amount = roundMoney(item.amount - cut);
-                remaining = roundMoney(remaining - cut);
-                if (item.key === 'sales') {
-                    item.baseText = String(computeSalesBaseForBonus(item.amount));
-                }
-            }
-            // If any custom items still have positive amount
-            if (remaining >= 0.01) {
-                for (const item of items) {
-                    if (remaining < 0.01) break;
-                    if (item.isBasePay || item.key === 'base_pay' || !item.visible || item.amount <= 0) continue;
-                    const cut = roundMoney(Math.min(item.amount, remaining));
-                    item.amount = roundMoney(item.amount - cut);
-                    remaining = roundMoney(remaining - cut);
-                }
-            }
-        }
-    }
-
-    const totals = recalculatePayslipTotals(items, false);
-
-    return {
-        ...doc,
-        employeeName: target.employeeName || doc.employeeName,
-        employeePosition: target.employeePosition || doc.employeePosition,
-        daysWorked: resolvedDays,
-        rawHours: resolvedHours,
-        basePay: totals.basePay,
-        kpiTotal: totals.kpiTotal,
-        totalAccrued: totals.totalAccrued,
-        items,
-        source: 'ACCOUNTANT_RECONCILED',
-    };
-}
-
 export function applyExportTemplateToPayslip(
     doc: PayslipDocumentData,
     config: ExportTemplateConfig
 ): PayslipDocumentData {
-    const hiddenSet = new Set(config.hiddenKeys);
     const items: PayslipLineItem[] = doc.items.map((item) => ({ ...item }));
 
-    // Handle additional_entry row mode if present in items
-    const addIdx = items.findIndex((i) => i.key === 'additional_entry');
-    if (addIdx !== -1) {
-        if (config.additionalEntryMode === 'merge_into_sales') {
-            const addAmt = roundMoney(items[addIdx].amount);
-            items.splice(addIdx, 1);
-            if (addAmt > 0) {
-                const salesItem = items.find((i) => i.key === 'sales');
-                if (salesItem) {
-                    salesItem.amount = roundMoney(salesItem.amount + addAmt);
-                    salesItem.baseText = String(computeSalesBaseForBonus(salesItem.amount));
-                }
-            }
-        } else if (config.additionalEntryMode === 'hide') {
-            items[addIdx].visible = false;
-        }
+    // Manual overrides already represent the final edited lines — do not re-apply metric redirects.
+    if (doc.source === 'MANUAL') {
+        const totals = recalculatePayslipTotals(items, config.includeHiddenInTotal);
+        return {
+            ...doc,
+            basePay: totals.basePay,
+            kpiTotal: totals.kpiTotal,
+            totalAccrued: totals.totalAccrued,
+            items,
+        };
     }
+
+    const rules = config.metricRules || {};
+    const itemByKey = new Map(items.map((item) => [item.key, item]));
+
+    const resolveTargetKey = (startKey: string, originKey: string): string | null => {
+        const visited = new Set<string>([originKey]);
+        let current = startKey;
+        while (current) {
+            if (current === 'base_pay' || visited.has(current)) return null;
+            visited.add(current);
+            const rule = rules[current];
+            if (rule?.action === 'redirect' && rule.targetKey) {
+                current = rule.targetKey;
+                continue;
+            }
+            return itemByKey.has(current) ? current : null;
+        }
+        return null;
+    };
+
+    const removedKeys = new Set<string>();
 
     for (const item of items) {
-        if (hiddenSet.has(item.key)) {
-            item.visible = false;
-        }
-        if (config.hideZeroRows && !item.isBasePay && Math.abs(item.amount) < 0.01) {
+        if (item.isBasePay || item.key === 'base_pay') continue;
+        const rule = rules[item.key];
+        if (!rule) continue;
+
+        if (rule.action === 'redirect' && rule.targetKey) {
+            const finalTargetKey = resolveTargetKey(rule.targetKey, item.key);
+            const targetItem = finalTargetKey ? itemByKey.get(finalTargetKey) : undefined;
+            if (!targetItem) continue;
+
+            if (Math.abs(item.amount) >= 0.01) {
+                targetItem.amount = roundMoney(targetItem.amount + item.amount);
+                const mode: PayslipBaseRecalcMode =
+                    rule.recalcMode ?? (targetItem.key === 'sales' ? 'percent_of_base' : 'keep');
+                if (mode === 'percent_of_base') {
+                    targetItem.baseText = String(computeBaseForPercentBonus(targetItem.amount, rule.percentRate ?? 7));
+                } else if (mode === 'append_note' && item.baseText && item.baseText !== '-') {
+                    targetItem.baseText =
+                        targetItem.baseText && targetItem.baseText !== '-' && targetItem.baseText !== '0'
+                            ? `${targetItem.baseText} + ${item.baseText}`
+                            : item.baseText;
+                }
+            }
+            removedKeys.add(item.key);
+        } else if (rule.action === 'hide') {
             item.visible = false;
         }
     }
 
-    const totals = recalculatePayslipTotals(items, config.includeHiddenInTotal);
+    const finalItems = items.filter((item) => !removedKeys.has(item.key));
+
+    if (config.hideZeroRows) {
+        for (const item of finalItems) {
+            if (!item.isBasePay && item.key !== 'base_pay' && Math.abs(item.amount) < 0.01) {
+                item.visible = false;
+            }
+        }
+    }
+
+    const totals = recalculatePayslipTotals(finalItems, config.includeHiddenInTotal);
 
     return {
         ...doc,
         basePay: totals.basePay,
         kpiTotal: totals.kpiTotal,
         totalAccrued: totals.totalAccrued,
-        items,
+        items: finalItems,
     };
 }
